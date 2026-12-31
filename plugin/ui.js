@@ -1,10 +1,10 @@
 'use strict';
-function describeMovement({quality={},smooth=0,tremor=false,rotation=false}={}){
+function describeMovement({quality={},smooth=0,tremor=false}={}){
   const parts=[],amount=Number(String(smooth).replace(',','.'));
   if(quality.filter==='adaptive')parts.push('suavização adaptativa');
   if(quality.filter==='outliers')parts.push('atenuar oscilações isoladas');
-  if(tremor){parts.push('redução de tremor (experimental)');if(rotation&&amount>0)parts.push('suavização da rotação '+amount+'%');}
-  else if(amount>0)parts.push('suavização geral '+amount+'%');
+  if(tremor)parts.push('redução de tremor');
+  if(amount>0)parts.push('suavização geral '+amount+'%');
   if(!parts.length)parts.push('sem suavização adicional');
   if(quality.center==='area')parts.push('centro do polígono');
   return parts.join(' · ');
@@ -87,6 +87,44 @@ function initializeUI(document){
       else if(event.key==='Enter'||event.key===' '){event.preventDefault();selectTask(tab.id==='navTrack'?'track':tab.id==='navFrame'?'frame':'tools',{focus:true});}
     });
   }
+  // Foco por teclado (WCAG 2.4.7). O UXP corta bordas e não tem :focus-visible nem sombra, então o anel são
+  // quatro faixas preenchidas por cima do controle focado, na cor do texto (nunca o âmbar do acento).
+  // Liga no Tab ou nas setas e some no primeiro clique: usando só o mouse nada aparece, como na 1.7.1.
+  let placeRing=()=>{};
+  try{
+    const host=document.getElementById&&document.getElementById('bancada');
+    if(host&&document.createElement){
+      const ring=document.createElement('div');ring.className='da-focus-ring hidden';ring.setAttribute('aria-hidden','true');
+      const bars=[0,1,2,3].map(()=>{const bar=document.createElement('div');bar.className='da-focus-bar';ring.appendChild(bar);return bar;});
+      host.appendChild(ring);
+      const navKeys=new Set(['Tab','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End','PageUp','PageDown']);
+      let keyboard=false;
+      const hide=()=>{if(!ring.classList.contains('hidden'))ring.classList.add('hidden');};
+      placeRing=()=>{
+        const el=keyboard?document.activeElement:null;
+        if(!el||el===document.body||el===host||!host.contains(el)||!el.getBoundingClientRect)return hide();
+        const r=el.getBoundingClientRect(),h=host.getBoundingClientRect();
+        if(!(r.width>0&&r.height>0))return hide();
+        // Controle rolado para fora da área visível: sem anel solto sobre o cabeçalho ou o rodapé.
+        const scroller=document.getElementById('scroller');
+        if(scroller&&scroller.contains(el)){const s=scroller.getBoundingClientRect();if(r.bottom<=s.top||r.top>=s.bottom)return hide();}
+        const gap=2,w=2,x=Math.round(r.left-h.left)-gap-w,y=Math.round(r.top-h.top)-gap-w,W=Math.round(r.width)+2*(gap+w),H=Math.round(r.height)+2*(gap+w);
+        const put=(bar,left,top,width,height)=>{bar.style.left=left+'px';bar.style.top=top+'px';bar.style.width=width+'px';bar.style.height=height+'px';};
+        put(bars[0],x,y,W,w);put(bars[1],x+W-w,y,w,H);put(bars[2],x,y+H-w,W,w);put(bars[3],x,y,w,H);
+        ring.classList.remove('hidden');
+      };
+      document.addEventListener('keydown',event=>{if(!keyboard&&navKeys.has(event.key)){keyboard=true;host.classList.add('da-kbd');}});
+      document.addEventListener('keyup',()=>placeRing());
+      document.addEventListener('mousedown',()=>{if(keyboard){keyboard=false;host.classList.remove('da-kbd');}hide();});
+      try{document.addEventListener('focus',()=>setTimeout(()=>placeRing(),0),true);document.addEventListener('blur',()=>setTimeout(()=>placeRing(),0),true);}catch(_){}
+      const scroller=document.getElementById('scroller');if(scroller)scroller.addEventListener('scroll',()=>placeRing());
+      if(typeof window!=='undefined'&&window.addEventListener)window.addEventListener('resize',()=>placeRing());
+    }
+  }catch(_){placeRing=()=>{};}
+  // A marca "✓" desenhada dentro da caixa não entra no nome lido pelo leitor de tela.
+  for(const element of checks){const visual=element.querySelector&&element.querySelector('.check-visual');if(visual)visual.setAttribute('aria-hidden','true');}
+  const frame=document.getElementById&&document.getElementById('targetFrame');
+  const offsetX=document.getElementById&&document.getElementById('offsetX'),offsetY=document.getElementById&&document.getElementById('offsetY');
   const sync=()=>{
     for(const element of controls)attribute(element,'aria-disabled',String(!!element.disabled));
     for(const element of checks){attribute(element,'aria-checked',String(!!element.checked));const visual=element.querySelector('.check-visual');if(visual)visual.textContent=element.checked?'✓':'';}
@@ -99,11 +137,18 @@ function initializeUI(document){
       if(vertical){thumb.style.top=position;fill.style.height=position;}else{if(thumb.style.left!==position)thumb.style.left=position;if(fill.style.width!==position)fill.style.width=position;}
       if(element.disabled)element.setAttribute('tabindex','-1');else element.setAttribute('tabindex','0');
     }
-    for(const wrapper of numbers){const field=wrapper.querySelector('sp-textfield'),display=wrapper.querySelector('.number-display');if(display.textContent!==field.value)display.textContent=field.value;attribute(wrapper,'aria-disabled',String(!!field.disabled));}
+    for(const wrapper of numbers){const field=wrapper.querySelector('sp-textfield'),display=wrapper.querySelector('.number-display');if(display.textContent!==field.value)display.textContent=field.value;attribute(wrapper,'aria-disabled',String(!!field.disabled));
+      const unit=wrapper.querySelector('.unit'),label=wrapper.getAttribute('data-label');if(label)attribute(wrapper,'aria-label',label+': '+field.value+(unit&&unit.textContent?' '+unit.textContent:''));}
+    // O quadro de enquadramento diz onde está o alvo e como movê-lo pelo teclado.
+    if(frame&&offsetX&&offsetY)attribute(frame,'aria-label','Posição da área rastreada: horizontal '+offsetX.value+', vertical '+offsetY.value+'. Setas movem, Shift move 10, Home centraliza.');
+    placeRing();
   };
   for(const element of [...buttons,...checks,...sliders])element.disabled=element.hasAttribute('disabled');
   for(const button of buttons){
     button.addEventListener('click',event=>{if(button.disabled)event.stopImmediatePropagation();});
+    // data-own-keys: o controle trata o próprio teclado (o quadro de enquadramento usa setas; um clique
+    // sintético sem coordenadas levava o alvo para o canto).
+    if(button.hasAttribute&&button.hasAttribute('data-own-keys'))continue;
     button.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();if(!button.disabled)button.click();}});
   }
   for(const toggle of document.querySelectorAll('.fold-toggle')){
@@ -147,8 +192,12 @@ function initializeUI(document){
     const field=wrapper.querySelector('sp-textfield');
     const editing=on=>{wrapper.className=String(wrapper.className).replace(/\s*\bediting\b/g,'').trim()+(on?' editing':'');};
     const edit=()=>{if(field.disabled)return;editing(true);field.focus();};
+    // Nome do campo de edição e do envoltório (o envoltório soma o valor atual em sync).
+    if(!wrapper.getAttribute('data-label'))wrapper.setAttribute('data-label',wrapper.getAttribute('aria-label')||'');
+    if(field&&!field.getAttribute('aria-label'))field.setAttribute('aria-label',wrapper.getAttribute('data-label'));
     wrapper.addEventListener('click',edit);
-    wrapper.addEventListener('keydown',event=>{if(event.target===wrapper&&(event.key==='Enter'||event.key===' ')){event.preventDefault();edit();}});
+    // role=textbox: digitar um número no envoltório já começa a edição com esse caractere.
+    wrapper.addEventListener('keydown',event=>{if(event.target!==wrapper)return;if(event.key==='Enter'||event.key===' '||event.key==='F2'){event.preventDefault();edit();}else if(/^[0-9,.\-]$/.test(event.key)&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&!field.disabled){event.preventDefault();field.value=event.key;edit();emit(field,'input');}});
     field.addEventListener('input',sync);
     field.addEventListener('blur',()=>{editing(false);sync();});
     field.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key==='Escape'){event.preventDefault();editing(false);wrapper.focus();sync();}});

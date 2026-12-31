@@ -13,7 +13,7 @@
 /* ---------- tokens (escuro, padrão do Premiere) ---------- */
 .bancada {
   --da-line: #2E2E35; --da-line-2: #42424B; --da-surface-2: #2A2A30; --da-raised: #3A3A42;
-  --da-track: #3A3A42; --da-fg-3: #85807A; --da-footer: #1F1F24;
+  --da-track: #3A3A42; --da-fg-3: #A39D95; --da-footer: #1F1F24;
   --da-accent-soft: #3B3225; --da-accent-line: #7B6030; --da-low: #FFBF48;
   --da-warn: #F2C14E; --da-warn-soft: #352F25; --da-ok: #5BD08F; --da-ok-soft: #24342F;
   --b-bg: #1B1B1F; --b-inset: #141417; --b-surface: #222227; --b-line: #42424B;
@@ -24,7 +24,7 @@
 }
 .bancada.light {
   --da-line: #E3DED6; --da-line-2: #D2CCC2; --da-surface-2: #F2EFEA; --da-raised: #FFFFFF;
-  --da-track: #D9D3CA; --da-fg-3: #8F8981; --da-footer: #EFEBE5;
+  --da-track: #D9D3CA; --da-fg-3: #6C655D; --da-footer: #EFEBE5;
   --da-accent-soft: #F8E6C4; --da-accent-line: #D89A22; --da-low: #D89A22;
   --da-warn: #8F5D00; --da-warn-soft: #FBEFD3; --da-ok: #1E7A47; --da-ok-soft: #D7E7DB;
   --b-bg: #F5F3F0; --b-inset: #ECE8E2; --b-surface: #FFFFFF; --b-line: #D2CCC2;
@@ -57,7 +57,7 @@
 /* ---------- faixa do take ---------- */
 .bancada .take-card, .bancada.light .take-card { background: var(--b-band); border-bottom: 1px solid var(--da-line); padding-top: 10px; padding-bottom: 10px; }
 .bancada .take-card > .b-caption, .bancada.light .take-card > .b-caption {
-  margin: 0 0 3px; font-size: 10px; line-height: 14px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--da-fg-3);
+  margin: 0 0 3px; font-size: 11px; line-height: 15px; font-weight: 700; letter-spacing: 0.7px; text-transform: uppercase; color: var(--da-fg-3);
 }
 .bancada .take-card .take-name, .bancada.light .take-card .take-name { font-size: 13px; line-height: 18px; font-weight: 700; color: var(--b-fg); }
 .bancada .take-chip, .bancada .take-chip[data-tone=""], .bancada .take-chip[data-tone="info"], .bancada .take-chip[data-tone="run"],
@@ -131,9 +131,6 @@
   background: transparent !important; color: var(--b-muted) !important;
 }
 .bancada #btnApply[aria-disabled=true], .bancada #btnApply[aria-disabled=true] #applyLabel { color: var(--b-muted) !important; }
-/* foco: a borda pintada fica no acento */
-
-
 /* links de texto */
 .bancada .text-button, .bancada #btnFacePick, .bancada.light #btnFacePick { color: var(--b-accent-text); font-weight: 700; }
 .bancada #btnChooseProject { color: var(--b-muted); font-weight: 400; }
@@ -214,15 +211,13 @@
 .bancada .fold-toggle, .bancada .b-advanced .fold-toggle { color: var(--b-fg); font-weight: 700; }
 .bancada .b-advanced-row { border-bottom: 1px solid var(--da-line); }
 .bancada .b-advanced-row .check-label, .bancada .b-option-name { color: var(--b-fg); font-weight: 700; }
-.bancada .b-experimental {
-  margin-left: 8px; padding: 0 6px; height: 16px; border-radius: 4px; background: var(--da-surface-2);
-  color: var(--da-fg-3); font-size: 9px; line-height: 16px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase;
-}
 .bancada .advanced-refresh-help {
-  margin: 12px 0; padding: 10px 12px; border-left: 3px solid var(--b-accent); border-radius: 4px;
+  margin: 12px 0; padding: 10px 12px; border: 1px solid var(--da-line-2); border-radius: 4px;
   background: var(--b-surface); color: var(--b-fg); font-size: 12px; line-height: 17px;
 }
 .bancada .b-more .fold-caption, .bancada .b-compose-fold > .fold-caption { color: var(--da-fg-3); }
+.bancada .preserved { color: var(--da-fg-3); font-size: 11px; line-height: 15px; }
+.bancada .compose-visual .compose-legend { font-size: 11px; }
 .bancada #bodyQuality h3, .bancada.light #bodyQuality h3 { margin: 14px 0 2px; font-size: 12px; line-height: 16px; font-weight: 700; color: var(--b-fg); }
 .bancada .method-group { margin-top: 10px; padding-top: 0; border-top: 0; }
 /* filtros e referência da máscara como lista de rádios */
@@ -246,10 +241,15 @@
 .b-footer #status, .b-footer #status.error, .bancada .b-footer #status, .bancada .b-footer #status.error {
   max-height: 80px; overflow-x: hidden; overflow-y: auto; white-space: normal; text-overflow: clip; overflow-wrap: break-word; line-height: 16px;
 }
-.bancada .b-footer .status-line.error { border-left: 3px solid var(--da-warn); color: var(--b-fg); }
+.bancada .b-footer .status-line.error { border: 1px solid var(--da-warn); border-radius: 5px; padding: 3px 6px; color: var(--b-fg); }
+.bancada.low .b-footer #status { max-height: 48px; }
 
-/* ---------- foco ---------- */
-
+/* ---------- foco por teclado ----------
+   Anel de 2 px na cor do texto, 2 px afastado do controle. ui.js desenha com quatro faixas preenchidas
+   (o UXP corta bordas e não tem :focus-visible nem sombra) e só depois de Tab ou setas; um clique esconde.
+   A cor do texto não se confunde com o âmbar de "escolhido" e tem contraste alto nos dois temas. */
+.bancada .da-focus-ring { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 60; pointer-events: none; }
+.bancada .da-focus-bar { position: absolute; background: var(--b-fg); pointer-events: none; }
 
 /* ---------- ícones com 1 px de folga (gerados por icones_uxp.py) ----------
    O Premiere ignora o canto de <rect rx> e corta a última linha/coluna de uma forma que encosta
@@ -268,5 +268,5 @@
 .bancada .take-chip, .bancada .take-chip[data-tone], .bancada.light .take-chip, .bancada.light .take-chip[data-tone] {
   background-position: 7px 7px !important; background-size: 8px 8px !important;
 }
-/* sem contorno de foco em nenhum controle (o painel não desenha borda amarela ao clicar) */
+/* sem o contorno nativo (amarelo) em nenhum controle; o foco por teclado é o anel de .da-focus-ring */
 .bancada [role]:focus, .bancada [tabindex]:focus, .bancada .b-seg-item:focus, .bancada sp-textfield:focus { outline: none; }

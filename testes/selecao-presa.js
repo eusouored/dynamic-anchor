@@ -16,6 +16,7 @@ const nome=()=>document.getElementById('takeName').textContent;
   preview.capture=async()=>{t.captures.push(t.take.name);return new Promise(()=>{});};
   const selections=t.engine.selections.bind(t.engine);
   // 1.7.7: a leitura da seleção do Take C demora 18 s (Premiere salvando um projeto grande, por exemplo).
+  // 1.7.9: o clique no Take D não espera por ela.
   t.selectionCalls=0;
   t.engine.selections=async()=>{t.selectionCalls++;if(t.take.name==='Take C'&&!t.hungOnce){t.hungOnce=true;t.callsAtSlowStart=t.selectionCalls;await new Promise(r=>setTimeout(r,18000));t.callsAtSlowEnd=t.selectionCalls;}return selections();};
   t.selection='single';t.take.name='Take A';t.take.projectItemId='item-a';
@@ -31,18 +32,23 @@ const nome=()=>document.getElementById('takeName').textContent;
  report.push('prévia presa vira "Prévia indisponível" e fica no registro');
  await page.evaluate(()=>{__test.take.name='Take C';__test.take.projectItemId='item-c';});
  await page.waitForFunction(()=>__test.hungOnce===true,{},{timeout:8000});
- await page.evaluate(()=>{__test.take.name='Take D';__test.take.projectItemId='item-d';});
+ // O editor clica no Take D (aviso de seleção do Premiere).
+ await page.evaluate(()=>{__test.take.name='Take D';__test.take.projectItemId='item-d';__test.fireHost('selection-changed');});
  const t0=Date.now();
- await page.waitForFunction(()=>document.body.textContent.includes('O Premiere está demorando para responder ao painel'),{},{timeout:20000});
- report.push('aviso de Premiere ocupado depois de '+((Date.now()-t0)/1000).toFixed(1)+' s');
- await page.waitForFunction(()=>document.getElementById('takeName').textContent.includes('Take D'),{},{timeout:25000});
- report.push('take D reconhecido assim que o Premiere respondeu ('+((Date.now()-t0)/1000).toFixed(1)+' s)');
+ // 1.7.9: a leitura presa do Take C não segura o Take D (antes, o take D só aparecia depois de 18 s).
+ await page.waitForFunction(()=>document.getElementById('takeName').textContent.includes('Take D'),{},{timeout:8000});
+ const tD=(Date.now()-t0)/1000;assert(tD<3,'take D em menos de 3 s; levou '+tD.toFixed(1)+' s');
+ report.push('take D reconhecido em '+tD.toFixed(1)+' s, com a leitura do Take C ainda presa');
+ assert(await page.evaluate(()=>document.getElementById('log').value.includes('SELEÇÃO: a leitura anterior estava sem resposta havia')));
+ report.push('a troca da leitura presa fica no registro');
+ assert(!await page.evaluate(()=>document.body.textContent.includes('O Premiere está demorando para responder ao painel')));
+ await page.waitForFunction(()=>__test.callsAtSlowEnd!==undefined,{},{timeout:25000});
  const calls=await page.evaluate(()=>({start:__test.callsAtSlowStart,end:__test.callsAtSlowEnd}));
- assert.equal(calls.end,calls.start,'nenhuma leitura nova enquanto a lenta estava pendente');
- report.push('nenhuma consulta nova enquanto a lenta estava pendente');
- assert(await page.evaluate(()=>document.getElementById('log').value.includes('SELEÇÃO: O Premiere não respondeu à leitura da seleção')));
- assert(await page.evaluate(()=>/PREMIERE LENTO: leitura da seleção levou 1[89],\d s \(passou do limite/.test(document.getElementById('log').value)));
- report.push('espera e duração da leitura lenta registradas');
+ assert(calls.end-calls.start>=1&&calls.end-calls.start<=2,'uma leitura nova (no máximo duas) enquanto a presa não voltava: '+(calls.end-calls.start));
+ report.push((calls.end-calls.start)+' leitura(s) nova(s) enquanto a presa não voltava; sem acumular consultas');
+ await page.waitForFunction(()=>/PREMIERE LENTO: leitura da seleção levou 1[89],\d s \(já substituída por uma leitura nova\)/.test(document.getElementById('log').value),{},{timeout:8000});
+ assert.equal(await page.evaluate(()=>document.getElementById('takeName').textContent.includes('Take D')),true,'a resposta atrasada do Take C não volta o cartão para ele');
+ report.push('resposta atrasada registrada com a duração e ignorada (cartão continua no Take D)');
  await page.evaluate(()=>{__test.take.name='Take E';__test.take.projectItemId='item-e';});
  await page.waitForFunction(()=>document.getElementById('takeName').textContent.includes('Take E'),{},{timeout:8000});
  report.push('trocas seguintes normais');

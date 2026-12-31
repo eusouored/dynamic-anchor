@@ -12,7 +12,9 @@ function setup(extra={}){
   target,doc:target,canRefresh:()=>enabled,probe:async()=>{probes++;return stamp;},...extra});
  async function drain(){while(jobs.size){const [key,fn]=jobs.entries().next().value;jobs.delete(key);await fn();}}
  const step=()=>{const [key,fn]=jobs.entries().next().value;jobs.delete(key);return fn();};
- return {watcher,events,dom,drain,step,set stamp(s){stamp=s;},set enabled(v){enabled=v;},get reads(){return reads;},get probes(){return probes;},get stopped(){return stopped;},get jobs(){return jobs.size;},pulse:()=>pulse()};
+ // Roda o que está agendado sem esperar leituras que nunca voltam.
+ async function kick(){while(jobs.size)step();await new Promise(r=>setImmediate(r));}
+ return {watcher,events,dom,drain,step,kick,set stamp(s){stamp=s;},set enabled(v){enabled=v;},get reads(){return reads;},get probes(){return probes;},get stopped(){return stopped;},get jobs(){return jobs.size;},pulse:()=>pulse()};
 }
 async function test(name,fn){await fn();passed++;console.log('ok '+name);}
 (async()=>{
@@ -27,17 +29,44 @@ async function test(name,fn){await fn();passed++;console.log('ok '+name);}
  await test('events during a pending read invalidate it and schedule the latest state',async()=>{let release,current,first=true;const t=setup({onChange:async c=>{current=c;if(first){first=false;await new Promise(r=>{release=r;});}}});const task=t.drain();await Promise.resolve();t.events.get('selection')();assert.equal(current(),false);release();await task;assert.equal(current(),true);t.watcher.dispose();});
  await test('fingerprint distinguishes clip/media/cut and performs no effect reads',async()=>{let media='one',start=1;const item={getName:async()=>'clip',getTrackIndex:async()=>0,getStartTime:async()=>({ticks:String(start)}),getEndTime:async()=>({ticks:'99'}),getInPoint:async()=>({ticks:'0'}),getOutPoint:async()=>({ticks:'98'}),getProjectItem:async()=>({getId:()=>media}),getComponentChain(){throw Error('expensive read');}};const p={Project:{getActiveProject:async()=>({guid:'p',getActiveSequence:async()=>({guid:'s',getSelection:async()=>({getTrackItems:async()=>[{...item}]})})})}};const a=await selectionStamp(p);assert.equal(await selectionStamp(p),a);media='two';assert.notEqual(await selectionStamp(p),a);const b=await selectionStamp(p);start=2;assert.notEqual(await selectionStamp(p),b);});
  await test('a host read that never returns releases the watcher at the hard limit',async()=>{let calls=0;const errors=[];const t=setup({onChange:async()=>{calls++;if(calls===1)await new Promise(()=>{});},onError:e=>errors.push(e),hostLimitMs:30,hardLimitMs:60});
-  const stuck=t.step();t.events.get('selection')();assert.equal(t.jobs,0);// o evento espera a leitura presa
+  const stuck=t.step();t.events.get('selection')();await t.drain();assert.equal(calls,1);// leitura recente: o evento espera
   await stuck;await t.drain();assert.equal(calls,2);assert.equal(errors.length,1);assert.equal(errors[0].code,'host-timeout');t.watcher.dispose();});
+ // 1.7.9: o registro do editor mostrou uma leitura presa por 304 s com o Premiere respondendo a leituras novas.
+ await test('a click replaces a read that has not answered in 2 s (no timer needed)',async()=>{let clock=0,calls=0;const replaced=[];const t=setup({now:()=>clock,hostLimitMs:0,onReplace:r=>replaced.push(r.ms),onChange:async()=>{calls++;if(calls===1)await new Promise(()=>{});}});
+  t.step();t.events.get('selection')();await t.drain();assert.equal(calls,1,'cliques em rajada se juntam');
+  clock+=1500;t.events.get('selection')();await t.drain();assert.equal(calls,1,'leitura normal (1,5 s): o clique espera por ela');
+  clock+=1000;t.events.get('selection')();await t.drain();assert.equal(calls,2,'sem resposta em 2 s: o clique pede outra leitura');assert.deepEqual(replaced,[2500]);t.watcher.dispose();});
+ await test('only one abandoned read at a time: a busy Premiere is not flooded',async()=>{let clock=0,calls=0;const t=setup({now:()=>clock,hostLimitMs:0,onChange:async()=>{calls++;await new Promise(()=>{});}});
+  t.step();clock+=2500;t.events.get('selection')();await t.kick();assert.equal(calls,2);
+  clock+=2500;t.events.get('selection')();await t.kick();assert.equal(calls,2,'a segunda leitura presa espera a primeira voltar');
+  assert.equal(await t.watcher.recover(true),true);await t.kick();assert.equal(calls,2);assert.equal(t.probes,0);t.watcher.dispose();});
+ await test('the read that was replaced and times out later raises no notice',async()=>{let clock=0,calls=0;const stalls=[],errors=[];const t=setup({now:()=>clock,hostLimitMs:30,hardLimitMs:60,onStall:v=>stalls.push(v),onError:e=>errors.push(e),onChange:async()=>{calls++;if(calls===1)await new Promise(()=>{});}});
+  t.step();clock+=2500;t.events.get('selection')();await t.drain();assert.equal(calls,2);
+  await new Promise(r=>setTimeout(r,150));assert.deepEqual(stalls,[]);assert.equal(errors.length,0);t.watcher.dispose();});
+ await test('a late answer from a replaced read is ignored',async()=>{let clock=0,calls=0,release;const seen=[];const t=setup({now:()=>clock,hostLimitMs:0,onChange:async c=>{calls++;if(calls===1){await new Promise(r=>{release=r;});seen.push(['old',c()]);}else seen.push(['new',c()]);}});
+  t.step();clock+=2500;t.events.get('selection')();await t.drain();release();await new Promise(r=>setImmediate(r));assert.deepEqual(seen,[['new',true],['old',false]]);t.watcher.dispose();});
+ await test('an automatic check never cancels a read that is only slow',async()=>{let clock=0,calls=0,release,ok=null;const t=setup({now:()=>clock,hostLimitMs:0,onChange:async c=>{calls++;if(calls===1){await new Promise(r=>{release=r;});ok=c();}}});
+  t.step();clock+=5000;assert.equal(await t.watcher.recover(),true);t.dom.get('focus')();await new Promise(r=>setImmediate(r));await t.kick();assert.equal(calls,1,'leitura lenta (5 s) continua valendo');release();await new Promise(r=>setImmediate(r));assert.equal(ok,true);t.watcher.dispose();});
+ await test('a click right after a read started replaces it if that read does not answer in time',async()=>{let calls=0;const t=setup({hostLimitMs:0,replaceMs:300,onChange:async()=>{calls++;if(calls===1)await new Promise(()=>{});}});
+  t.step();t.events.get('selection')();await t.kick();assert.equal(calls,1);await new Promise(r=>setTimeout(r,400));await t.kick();assert.equal(calls,2);t.watcher.dispose();});
+ await test('focus on the panel replaces a stuck read',async()=>{let clock=0,calls=0;const t=setup({now:()=>clock,hostLimitMs:0,onChange:async()=>{calls++;if(calls===1)await new Promise(()=>{});}});
+  t.step();clock+=16000;t.dom.get('focus')();await new Promise(r=>setImmediate(r));await t.drain();assert.equal(calls,2);t.watcher.dispose();});
+ await test('a check that never returns asks for a read on the next pulse',async()=>{let clock=0;const t=setup({now:()=>clock,hostLimitMs:0});await t.drain();t.watcher.recover();const n=t.reads;
+  // conferência presa (probe nunca volta)
+  t.watcher.dispose();const u=setup({now:()=>clock,hostLimitMs:0,probe:()=>new Promise(()=>{})});await u.drain();const m=u.reads;u.watcher.recover();clock+=16000;assert.equal(await u.watcher.recover(),true);await u.drain();assert.equal(u.reads,m+1);assert.equal(n>=1,true);u.watcher.dispose();});
+ await test('without a custom scheduler the read starts in the same turn as the event',async()=>{let reads=0,fire;const p={Constants:{SequenceEvent:{SELECTION_CHANGED:'s'}},EventManager:{addGlobalEventListener(n,f){fire=f;},removeGlobalEventListener(){}}};
+  // Só microtarefas: nenhum timer precisa disparar para a leitura sair.
+  const ticks=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
+  const w=watchSelection(p,{onChange:async()=>{reads++;},onDirty:()=>{},recoveryMs:0,target:null,doc:null,setTimeout:undefined});await ticks();assert.equal(reads,1);fire();await ticks();assert.equal(reads,2);w.dispose();});
  await test('repeated host timeouts are reported once until a read answers',async()=>{let hang=true;const errors=[];const t=setup({onChange:async()=>{if(hang)await new Promise(()=>{});},onError:e=>errors.push(e),hostLimitMs:30,hardLimitMs:60});
   for(let i=0;i<3;i++){const stuck=t.step();t.events.get('selection')();await stuck;}
   assert.equal(errors.length,1);hang=false;await t.drain();hang=true;t.events.get('selection')();await t.step();assert.equal(errors.length,2);t.watcher.dispose();});
  await test('a probe that never returns does not stop recovery polling',async()=>{let hang=true;const t=setup({probe:()=>hang?new Promise(()=>{}):Promise.resolve('B'),onError:()=>{},hostLimitMs:30,hardLimitMs:60});await t.drain();const n=t.reads;
   await t.watcher.recover();hang=false;await t.watcher.recover();await t.drain();assert.equal(t.reads,n+1);t.watcher.dispose();});
- await test('a timed-out read keeps the slot until Premiere answers (no piling up)',async()=>{let calls=0,release;const stalls=[];const t=setup({onChange:async()=>{calls++;if(calls===1)await new Promise(r=>{release=r;});},onError:()=>{},onStall:v=>stalls.push(v),hostLimitMs:30,hardLimitMs:10000});
+ await test('a timed-out read that is still recent keeps the slot; its answer clears the notice',async()=>{let calls=0,release;const stalls=[];const t=setup({replaceMs:10000,stuckMs:10000,onChange:async()=>{calls++;if(calls===1)await new Promise(r=>{release=r;});},onError:()=>{},onStall:v=>stalls.push(v),hostLimitMs:30,hardLimitMs:10000});
   const first=t.step();await new Promise(r=>setTimeout(r,80));// passou do limite de espera
   assert.deepEqual(stalls,[true]);t.events.get('selection')();assert.equal(await t.watcher.recover(),true);assert.equal(t.probes,0);
-  await new Promise(r=>setTimeout(r,50));assert.equal(calls,1,'nenhuma leitura nova enquanto a pendente não termina');
+  await t.drain();assert.equal(calls,1,'nenhuma leitura nova enquanto a pendente é recente');
   release();await first;assert.deepEqual(stalls,[true,false]);await t.drain();assert.equal(calls,2);t.watcher.dispose();});
  await test('slow checks are spaced out; focus still checks at once',async()=>{let clock=0,probes=0;const t=setup({now:()=>clock,probe:async()=>{probes++;clock+=2000;return 'A';}});await t.drain();
   await t.watcher.recover();assert.equal(probes,1);clock+=1000;await t.watcher.recover();assert.equal(probes,1,'conferência espaçada (5× o tempo gasto)');

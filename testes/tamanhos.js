@@ -86,4 +86,5 @@ function measure() {
   const bad = results.filter(r => r.issues.length || r.pageErrors.length);
   const tally = {}; for (const r of bad) for (const i of r.issues) { const k = i.replace(/\(.*?\)/g, '').replace(/@[\d.]+/g, '').trim(); (tally[k] = tally[k] || []).push(r.state + ' ' + r.size); }
   console.log(JSON.stringify({ testados: results.length, comProblema: bad.length, errosDeExecucao: errs, problemas: Object.fromEntries(Object.entries(tally).map(([k, v]) => [k, v.length + ' tamanhos: ' + v.slice(0, 6).join(', ') + (v.length > 6 ? '…' : '')])) }, null, 1));
+  if (bad.length || errs.length) process.exitCode = 1;
 })();

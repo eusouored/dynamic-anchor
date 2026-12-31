@@ -1,6 +1,7 @@
 (() => {
   'use strict';
   const $=id=>document.getElementById(id),native=typeof require==='function';
+  const version='1.7.15',journalHeader='\n=== Dynamic Anchor '+version+' ===\n';
   const startup=require('./startup.js').gate;
   const ui=require('./ui.js').initializeUI(document);
   const navigateTask=id=>{if(ui.selectTask)ui.selectTask(id);};
@@ -8,6 +9,8 @@
   const layout=require('./layout.js');
   const C=native?require('./core.js'):window.AnchorCore;
   const I=require('./integrity.js'),E=require('./editing.js'),W=require('./selection-watch.js');
+  // 1.7.10: selectionAsked = hora do clique na timeline ainda sem leitura; largeSelection = quantidade de takes de uma seleção grande.
+  const ASK_SHOW_MS=350;let selectionAsked=0,largeSelection=0;
   let hostWaitShown=false,dataRepository=null,selectionWatcher=null,trajectoryNeedsConfirmation=false,selectionReadEpoch=0,selectionLoading=false;
   const metrics={};let tools=null,fillFraming=false,selectionStamp=null,draftTimer=null,restoring=false,preferencesTouched=false,batchRunning=false,operationPhase=null,taskRevision=0,panelDisposed=false;const drafts=new Map();
   const timed=async(name,fn,accumulate=false)=>{const start=Date.now();try{return await fn();}finally{metrics[name]=(accumulate?(metrics[name]||0):0)+Date.now()-start;}};
@@ -22,8 +25,10 @@
   function renderStatus(){
     if(panelDisposed)return;
     const notice=!busy&&sourceConflict(),summary=selectedTrackingSource===1?'Trajeto de rosto carregado. Origem escolhida: Máscara.':'Máscara carregada. Origem escolhida: Rosto.';
-    $('status').textContent=notice?summary+(statusIsError?' '+statusMessage:''):statusMessage;
-    $('status').className='status-line'+(statusIsError?' error':'');$('status').setAttribute('title',notice?notice+(statusIsError?' '+statusMessage:''):statusMessage);
+    const line=$('status'),message=notice?summary+(statusIsError?' '+statusMessage:''):statusMessage;
+    if(line.textContent!==message){line.textContent=message;line.scrollTop=0;}
+    line.className='status-line'+(statusIsError?' error':'');line.setAttribute('title',notice?notice+(statusIsError?' '+statusMessage:''):statusMessage);
+    if(statusIsError)line.setAttribute('tabindex','0');else line.removeAttribute('tabindex');
     // O rodapé cresce com a mensagem: a área de rolagem é recalculada para ele não cobrir o conteúdo.
     if(typeof window!=='undefined'&&window.AnchorBancada)window.AnchorBancada.reflow();
   }
@@ -40,10 +45,10 @@
     $('sourceInfo').textContent='Nenhum trecho carregado';$('maskInfo').textContent='Selecione o clipe com a máscara rastreada.';
     $('formatInfo').textContent='';$('dataCount').textContent='';$('maskChooser').className='hidden';$('properties').className='hidden';
   }
-  const ready=(async()=>{if(!native)return;try{const folder=await require('uxp').storage.localFileSystem.getDataFolder();dataRepository=require('./repository.js').createRepository(folder);try{history=await(await folder.getEntry('anchor-session.log')).read();}catch(_){}journalFile=await folder.createFile('anchor-session.log',{overwrite:true});await journalFile.write(history.slice(-18000)+'\n=== Dynamic Anchor 1.7.7 ===\n');}catch(e){journalError=e;}})();
+  const ready=(async()=>{if(!native)return;try{const folder=await require('uxp').storage.localFileSystem.getDataFolder();dataRepository=require('./repository.js').createRepository(folder);try{history=await(await folder.getEntry('anchor-session.log')).read();}catch(_){}journalFile=await folder.createFile('anchor-session.log',{overwrite:true});await journalFile.write(history.slice(-18000)+journalHeader);}catch(e){journalError=e;}})();
   // Grava o registro em disco sem interromper nada (eventos do motor de rosto).
-  async function persistLog(){await ready;if(!native||journalError||!journalFile)return false;try{await journalFile.write((history.slice(-18000)+'\n=== Dynamic Anchor 1.7.7 ===\n'+$('log').value).slice(-60000));return true;}catch(_){return false;}}
-  async function checkpoint(s){if(busy){const phase=ui.describePhase(s);if(phase){operationPhase=phase;status(phase);updateCard();}}await ready;log(s);if(native){if(journalError||!journalFile)throw new Error('Registro de diagnóstico indisponível. Aplicação interrompida.');await journalFile.write((history.slice(-18000)+'\n=== Dynamic Anchor 1.7.7 ===\n'+$('log').value).slice(-60000));}}
+  async function persistLog(){await ready;if(!native||journalError||!journalFile)return false;try{await journalFile.write((history.slice(-18000)+journalHeader+$('log').value).slice(-60000));return true;}catch(_){return false;}}
+  async function checkpoint(s){if(busy){const phase=ui.describePhase(s);if(phase){operationPhase=phase;status(phase);updateCard();}}await ready;log(s);if(native){if(journalError||!journalFile)throw new Error('Registro de diagnóstico indisponível. Aplicação interrompida.');await journalFile.write((history.slice(-18000)+journalHeader+$('log').value).slice(-60000));}}
   const nativePoints=native?require('./linear-point-keyframes.js').createLinearPointKeyframes({ppro:require('premierepro'),loadTemplate:require('./native-linear-template.js').createNativeLinearTemplate({ppro:require('premierepro'),uxp:require('uxp')})}):null;
   const engine=native?require('./engine.js').createEngine(require('premierepro'),C,checkpoint,{pointKeyframes:nativePoints}):null;
   const repository={read:async key=>{await ready;if(!dataRepository)throw Error('Armazenamento indisponível.');return dataRepository.read(key);},write:async(key,value)=>{await ready;if(!dataRepository)throw Error('Armazenamento indisponível.');return dataRepository.write(key,value);}};
@@ -61,9 +66,12 @@
     if(mode==='auto')parts.push('zoom automático mínimo sem bordas');
     else if(mode==='fixed'){const z=n('scalePercent');parts.push(z?'zoom fixo '+fmt(100+z)+'%':'sem zoom');}
     else parts.push('sem zoom (100%)');
-    const movement=ui.describeMovement({quality:tools?tools.getQuality():{},smooth,tremor:$('tremorFilter').checked,rotation:$('useRot').checked});
+    const movement=ui.describeMovement({quality:tools?tools.getQuality():{},smooth,tremor:$('tremorFilter').checked});
     if(movement!=='sem suavização adicional')parts.push(movement);
     return parts.join(' · ');
+  }
+  function updateMovementSummary(){
+    $('movementSummary').textContent='Ativo: '+ui.describeMovement({quality:tools?tools.getQuality():{},smooth:$('smoothWin').value,tremor:$('tremorFilter').checked})+'.';
   }
   function finishingSummary(){
     const rot=$('useRot').checked?'rotação até '+String($('maxRot').value).replace('.',',')+'°':'rotação desligada';
@@ -79,6 +87,9 @@
     return null;
   }
   function baseCard(){
+    // 1.7.10: clique novo ainda sem resposta do Premiere: o cartão não mostra a seleção anterior como se fosse a atual.
+    if(!busy&&selectionAsked&&Date.now()-selectionAsked>=ASK_SHOW_MS)return {name:'Lendo a seleção…',meta:'',chip:'Lendo…',tone:'info',next:'O take clicado aparece aqui assim que o Premiere responder.'};
+    if(!busy&&largeSelection)return {name:largeSelection+' takes selecionados',meta:'',chip:'Lote grande',tone:'info',next:'O painel não lê cada take de uma seleção grande. Para rastrear, selecione um take só; para ler o lote, clique em Atualizar.'};
     const sel=cardSelection();
     if(!sel||!sel.length)return {name:'Nenhum take selecionado',meta:'',chip:'Sem take',tone:'',next:'Selecione um take na timeline do Premiere.'};
     if(sel.length>1)return {name:sel.length+' takes selecionados',meta:sel.map(t=>t.name).join(' · '),chip:'Lote',tone:'info',next:masks.length?'Clique em Aplicar para aplicar aos '+sel.length+' takes.':'Leia as máscaras dos '+sel.length+' takes. O rosto funciona um take por vez.'};
@@ -87,6 +98,7 @@
     const card={name:t.name||'Take',meta};
     const key=I.canonical(t);
     if(busy)return {...card,chip:'Processando…',tone:'run',next:operationPhase||'Aguarde o fim da operação.'};
+    if(selectionLoading&&!masks.length)return {...card,chip:'Lendo o take…',tone:'info',next:'Conferindo se este take já tem trajeto salvo.'};
     if(!masks.length)return {...card,chip:'Sem rastreamento',tone:'',next:'Rastreie o rosto ou leia a máscara deste take.'};
     if(applicationUncertain)return {...card,chip:'Aplicação precisa de revisão',tone:'warn',next:'Não foi possível confirmar os valores atuais no Premiere. Confira o clipe antes de reaplicar.',strong:true};
     if(adjustedKeys.has(key)&&!unapplied.has(key))return {...card,chip:'Ajustado · não aplicado',tone:'warn',next:'Os ajustes mudaram depois da última aplicação. Clique em Aplicar para atualizar o Program.',strong:true};
@@ -137,7 +149,7 @@
     const faceOnly=trajectories.filter(Boolean).length>0&&trajectories.filter(Boolean).every(d=>d.type==='external-face');
     $('qualitySection').classList.toggle('hidden',!hasTrajectory||faceOnly);
     $('maskCenterMethods').classList.toggle('hidden',!maskTrajectory);
-    $('movementSummary').textContent='Ativo: '+ui.describeMovement({quality:tools?tools.getQuality():{},smooth:$('smoothWin').value,tremor:$('tremorFilter').checked,rotation:$('useRot').checked})+'.';
+    updateMovementSummary();
     if(tools&&tools.framingChanged)try{tools.framingChanged();}catch(_){}
     updateCard();
     updateZoom();
@@ -302,13 +314,10 @@
         target:{x:d.W/2,y:d.H/2},
         targetOffset:{x:d.W*numeric('offsetX',-50,50)/100,y:d.H*numeric('offsetY',-50,50)/100},
         maxRot:0,deadzone:0,
-        // Prepared facial references already contain the motor's smoothing.
-        // Mask preferences survive task changes, but their hidden moving
-        // average must not displace an already prepared face/head path.
-        smoothWin:prepared?0:C.smoothWindow(smoothPercent,d.fps),anchor:{x:(d.SW||d.W)/2,y:(d.SH||d.H)/2},
+        smoothWin:C.smoothWindow(smoothPercent,d.fps),anchor:{x:(d.SW||d.W)/2,y:(d.SH||d.H)/2},
         // Quadro do vídeo (rastreio); difere da sequência quando as proporções diferem.
         source:{w:d.SW||d.W,h:d.SH||d.H},
-        // EXPERIMENTAL e desligado por padrão: só existe na especificação quando ligado (assinaturas antigas inalteradas).
+        // Só inclui a redução de tremor na especificação quando o editor a liga.
         ...($('tremorFilter').checked?{tremor:C.tremorOptions({fps:d.fps,frameHeight:d.SH||d.H,times:d.times,sampling:d})}:{}),
         scaleMode:effectiveMode,scalePercent:amount,...(mode==='auto'?{minimumCover:true,autoLimit:false,maxScale:10}:{maxScale:10}),frame:{w:d.W,h:d.H}}};
   }
@@ -337,7 +346,8 @@
       const pending=(batchMasks.length?batchMasks:[first]).filter(d=>tools.speedMismatch(d));
       if(pending.length&&batchMasks.length)throw Error(tools.speedMismatch(pending[0]));
       if(pending.length){
-        status('Refazendo a análise em '+tools.speedLabel()+' com a mesma pessoa…');log('VELOCIDADE: trajeto analisado em outra velocidade; nova análise antes de aplicar.');
+        // 1.7.11: também refaz o trajeto feito pelo motor anterior à correção da sobra acima da cabeça.
+        status('Refazendo a análise em '+tools.speedLabel()+' com a mesma pessoa…');log('REANÁLISE ANTES DE APLICAR: '+tools.speedMismatch(pending[0]));
         await tools.reanalyze();
         first=await ensureTrajectories();
         if(tools.speedMismatch(first))throw Error('A nova análise não terminou. Confira o aviso e aplique de novo.');
@@ -364,7 +374,7 @@
         if(keys.meta.timings)log('TEMPOS DO TAKE (ms): '+JSON.stringify(keys.meta.timings));if(keys.meta.keyframeMetrics)log('KEYFRAMES DO TAKE: '+JSON.stringify(keys.meta.keyframeMetrics));
         const appliedState=await workflow.state(d.selection);rememberLegacyNotice(d.selection,appliedState,batchMasks.length>0);const verified=appliedState.status==='verified';applicationUncertain=!verified;appliedSelection=verified?I.canonical(d.selection):null;unapplied.delete(I.canonical(d.selection));appliedKnown=verified?true:null;// aplicação normal: não é "refeito"
         let residual=0;(keys.meta.measuredRows||d.rows).forEach((row,i)=>{const actual=C.applyTransform([row],keys[i])[0],target=keys.meta.target;residual=Math.max(residual,Math.abs(actual.x-target.x),Math.abs(actual.y-target.y));});
-        try{await checkpoint('VERIFICAÇÃO DO ALVO: '+keys.meta.target.x.toFixed(2)+', '+keys.meta.target.y.toFixed(2)+' px; desvio calculado máximo '+residual.toFixed(4)+' px; suavização '+s.opt.smoothWin+(s.opt.tremor?'; redução de tremor (experimental) na posição, '+s.opt.tremor.breaks.length+' quebra(s) de tempo':'')+'.');}catch(error){log('AVISO: aplicado, mas o registro final falhou: '+error.message);}
+        try{await checkpoint('VERIFICAÇÃO DO ALVO: '+keys.meta.target.x.toFixed(2)+', '+keys.meta.target.y.toFixed(2)+' px; desvio calculado máximo '+residual.toFixed(4)+' px; suavização '+s.opt.smoothWin+(s.opt.tremor?'; redução de tremor na posição, '+s.opt.tremor.breaks.length+' quebra(s) de tempo':'')+'.');}catch(error){log('AVISO: aplicado, mas o registro final falhou: '+error.message);}
         return {needsReview:(await workflow.state(d.selection)).status!=='verified',warning:[keys.meta.managementWarning,keys.meta.diagnosticWarning,...(keys.meta.verificationWarnings||[]),keys.meta.clamped?'Limite de zoom atingido':null,boundaryNotice(d)?'Máscara: '+boundaryNotice(d)+'. Confira no vídeo.':null].filter(Boolean).join(' ')||null};
       }
     });
@@ -381,14 +391,25 @@
   for(const id of ['useRot','useTransform','tremorFilter','useX','useY'])$(id).addEventListener('change',controls);
   $('centerTarget').addEventListener('change',()=>{if($('centerTarget').checked){$('offsetX').value='0';$('offsetY').value='0';}updateTarget();});
   $('btnResetOffset').addEventListener('click',()=>{if($('useX').checked)$('offsetX').value='0';if($('useY').checked)$('offsetY').value='0';$('centerTarget').checked=false;controls();updateTarget();status('Alvo centralizado. Reaplique para atualizar o vídeo.');});
-  $('btnResetZoom').addEventListener('click',()=>{chooseMode('auto');status('Zoom restaurado para Automático. Reaplique para atualizar.');});
-  const limitSmoothing=()=>{const value=Number(String($('smoothWin').value).trim().replace(',','.'));if(Number.isFinite(value)&&String($('smoothWin').value).trim()!=='')$('smoothWin').value=String(Math.max(0,Math.min(100,value)));ui.sync();};
+  const limitSmoothing=()=>{const value=Number(String($('smoothWin').value).trim().replace(',','.'));if(Number.isFinite(value)&&String($('smoothWin').value).trim()!=='')$('smoothWin').value=String(Math.max(0,Math.min(100,value)));ui.sync();updateMovementSummary();};
   $('smoothWin').addEventListener('input',limitSmoothing);$('smoothWin').addEventListener('change',limitSmoothing);$('smoothWin').addEventListener('blur',limitSmoothing);
   $('scalePercent').addEventListener('input',updateZoom);$('scalePercent').addEventListener('change',updateZoom);
   for(const id of ['offsetX','offsetY']){const moved=()=>{$('centerTarget').checked=false;updateTarget();};$(id).addEventListener('input',moved);$(id).addEventListener('change',moved);}
-  function selectTarget(e){if(busy||$('targetFrame').disabled)return;fillFraming=false;const r=$('targetFrame').getBoundingClientRect();if(!Number.isFinite(e.clientX)||!Number.isFinite(e.clientY))return;$('centerTarget').checked=false;if($('useX').checked)$('offsetX').value=String(Math.max(-50,Math.min(50,Math.round((e.clientX-r.left)/r.width*100-50))));if($('useY').checked)$('offsetY').value=String(Math.max(-50,Math.min(50,Math.round((e.clientY-r.top)/r.height*100-50))));updateTarget();persistDraft();if(tools&&tools.framingChanged)try{tools.framingChanged();}catch(_){}}
+  function selectTarget(e){if(busy||$('targetFrame').disabled)return;if(e.type==='click'&&e.detail===0&&!e.clientX&&!e.clientY)return;fillFraming=false;const r=$('targetFrame').getBoundingClientRect();if(!Number.isFinite(e.clientX)||!Number.isFinite(e.clientY))return;$('centerTarget').checked=false;if($('useX').checked)$('offsetX').value=String(Math.max(-50,Math.min(50,Math.round((e.clientX-r.left)/r.width*100-50))));if($('useY').checked)$('offsetY').value=String(Math.max(-50,Math.min(50,Math.round((e.clientY-r.top)/r.height*100-50))));updateTarget();persistDraft();if(tools&&tools.framingChanged)try{tools.framingChanged();}catch(_){}}
   let draggingTarget=false;
   $('targetFrame').addEventListener('click',selectTarget);
+  // Teclado no quadro: setas movem o alvo (Shift move 10) e Home volta ao centro, nos eixos liberados.
+  // Enter e Espaço não fazem nada: o clique sintético deles chegava sem coordenadas e levava o alvo para (-50, -50).
+  $('targetFrame').addEventListener('keydown',e=>{
+    if(e.key==='Enter'||e.key===' '){e.preventDefault();return;}
+    const step=e.shiftKey?10:1,delta={ArrowLeft:[-step,0],ArrowRight:[step,0],ArrowUp:[0,-step],ArrowDown:[0,step],Home:[0,0]}[e.key];
+    if(!delta)return;e.preventDefault();
+    if(busy||$('targetFrame').disabled)return;
+    fillFraming=false;$('centerTarget').checked=false;
+    const nudge=(id,axis,d)=>{if($(axis).checked)$(id).value=String(e.key==='Home'?0:Math.max(-50,Math.min(50,(Number($(id).value)||0)+d)));};
+    nudge('offsetX','useX',delta[0]);nudge('offsetY','useY',delta[1]);
+    updateTarget();persistDraft();if(tools&&tools.framingChanged)try{tools.framingChanged();}catch(_){}
+  });
   $('targetFrame').addEventListener('mousedown',e=>{if(busy||$('targetFrame').disabled)return;e.preventDefault();draggingTarget=true;selectTarget(e);});
   document.addEventListener('mousemove',e=>{if(e.buttons===0)draggingTarget=false;else if(draggingTarget)selectTarget(e);});
   document.addEventListener('mouseup',()=>{draggingTarget=false;});
@@ -408,7 +429,7 @@
 
   const manualFraming=()=>{if(!restoring)fillFraming=false;};
   for(const id of ['offsetX','offsetY','smoothWin','scalePercent','maxScale','maxRot','deadzone','useRot','tremorFilter','useTransform','centerTarget'])for(const type of ['input','change'])$(id).addEventListener(type,manualFraming);
-  for(const id of ['modeAuto','modeFixed','modeNone','btnResetOffset','btnResetZoom','targetFrame'])$(id).addEventListener('click',manualFraming);
+  for(const id of ['modeAuto','modeFixed','modeNone','btnResetOffset','targetFrame'])$(id).addEventListener('click',manualFraming);
   // 1.4.1: travas de eixo e obturador saíram da tela. O formato salvo continua igual (eixos livres,
   // obturador 0), para predefinições e ajustes antigos seguirem válidos nos dois sentidos.
   const settingIds=['offsetX','offsetY','smoothWin','scalePercent','maxScale','maxRot','deadzone','shutterAngle'];
@@ -447,18 +468,38 @@
   async function refreshSelection(isCurrent=()=>true,force=false){
     if(!startup.active||busy||!engine)return;
     const callerCurrent=isCurrent,request=++selectionReadEpoch;isCurrent=()=>callerCurrent()&&request===selectionReadEpoch;
-    let selected,appliedMissing=false,summary=null;
+    let selected,appliedMissing=false,summary=null,many=0;
     // 1.7.7: identidade e resumo das máscaras numa leitura só do Premiere.
-    try{if(engine.selectionsWithSummary){const both=await engine.selectionsWithSummary();selected=both.selections;summary=both.summary;}else selected=engine.selections?await engine.selections():[await engine.selection()];}catch(e){if(isCurrent()){lastSelected=null;if(selectionStamp&&masks.length)drafts.set(selectionStamp,settingsSnapshot());selectionStamp=null;clearMasks();controls();status(e.message);if(tools&&tools.selectionChanged){const text=String(e&&e.message||e).trim(),selectionKnown=/^(Abra um projeto no Premiere\.|Abra uma sequência\.|Selecione um take na timeline\.|Selecione pelo menos um clipe de vídeo\.|Selecione um clipe de vídeo(?: com Movimento na timeline)?\.)$/i.test(text);tools.selectionChanged(null,{selectionKnown});}}return;}
+    // 1.7.10: na troca de take, a leitura leve (seleção grande vira só a quantidade); Atualizar (force) lê tudo.
+    const read=!force&&engine.selectionsLight?engine.selectionsLight:engine.selectionsWithSummary;
+    try{if(read){const both=await read();selected=both.selections;summary=both.summary;if(!selected)many=both.count;}else selected=engine.selections?await engine.selections():[await engine.selection()];}catch(e){if(isCurrent()){selectionAsked=0;largeSelection=0;lastSelected=null;if(selectionStamp&&masks.length)drafts.set(selectionStamp,settingsSnapshot());selectionStamp=null;clearMasks();controls();status(e.message);if(tools&&tools.selectionChanged){const text=String(e&&e.message||e).trim(),selectionKnown=/^(Abra um projeto no Premiere\.|Abra uma sequência\.|Selecione um take na timeline\.|Selecione pelo menos um clipe de vídeo\.|Selecione um clipe de vídeo(?: com Movimento na timeline)?\.)$/i.test(text);tools.selectionChanged(null,{selectionKnown});}}return;}
+    if(many){
+      // 1.7.10: seleção grande (24 takes para mover, por exemplo): nenhuma leitura por take.
+      if(!isCurrent())return;
+      const asked=selectionAsked;selectionAsked=0;
+      if(largeSelection===many&&selectionStamp==='many:'+many){if(asked)updateCard();return;}
+      if(selectionStamp&&masks.length)drafts.set(selectionStamp,settingsSnapshot());
+      largeSelection=many;selectionStamp='many:'+many;selectionLoading=false;lastSelected=null;appliedKnown=null;clearMasks();
+      $('sourceInfo').textContent=many+' trechos selecionados';$('maskInfo').textContent='Para ler o lote, clique em Atualizar ou em Ler máscara.';
+      controls();if(!(tools&&tools.running))status(many+' takes selecionados. Para rastrear o rosto, selecione um take só.');
+      if(tools&&tools.selectionChanged)tools.selectionChanged(null,{selectionKnown:true});
+      return;
+    }
     const stamp=I.canonical(selected);
     if(!isCurrent())return;
-    if(!force&&stamp===selectionStamp&&!selectionLoading)return;
+    largeSelection=0;
+    const asked=selectionAsked;selectionAsked=0;
+    if(!force&&stamp===selectionStamp&&!selectionLoading){if(asked)updateCard();return;}
     appliedKnown=null;// só depois de saber que é outra leitura (a mesma seleção não apaga o que já se sabe)
     if(selectionStamp&&masks.length)drafts.set(selectionStamp,settingsSnapshot());
+    // 1.7.9: o take aparece no cartão logo depois da leitura da seleção; o trajeto salvo e a
+    // conferência dos keyframes vêm depois, sem segurar o nome do take.
+    if(busy)return;
+    selectionLoading=true;selectionStamp=stamp;clearMasks();lastSelected=selected;
+    $('sourceInfo').textContent=selected.length===1?selected[0].name:selected.length+' trechos selecionados';
+    controls();
     const stored=await Promise.all(selected.map(s=>workflow.load(s)));
     if(!isCurrent()||busy)return;
-    selectionLoading=true;selectionStamp=stamp;clearMasks();
-    $('sourceInfo').textContent=selected.length===1?selected[0].name:selected.length+' trechos selecionados';
     if(stored.every(Boolean)){
       const chosen=await batchChoices(stored.map(d=>d.masks));if(!isCurrent()||busy)return;displayGroups(chosen);
       trajectoryNeedsConfirmation=stored.some(d=>!d.confirmed);
@@ -555,7 +596,7 @@
     const stamp=selectionStamp;if(stamp)drafts.set(stamp,value);
     draftTimer=setTimeout(async()=>{draftTimer=null;if(panelDisposed)return;try{await repository.write('preferences:framing:v1',value);}catch(error){log('PREFERÊNCIAS: '+error.message);}},300);
   }
-  for(const id of [...settingIds,...checkIds,'tremorFilter','maxRotSlider','deadzoneSlider','btnResetOffset','btnResetZoom','modeAuto','modeFixed','modeNone','centerOriginal','centerArea','qualityOriginal','qualityAdaptive','qualityOutliers']){ $(id).addEventListener('change',persistDraft);$(id).addEventListener('input',persistDraft);$(id).addEventListener('click',persistDraft);}
+  for(const id of [...settingIds,...checkIds,'tremorFilter','maxRotSlider','deadzoneSlider','btnResetOffset','modeAuto','modeFixed','modeNone','centerOriginal','centerArea','qualityOriginal','qualityAdaptive','qualityOutliers']){ $(id).addEventListener('change',persistDraft);$(id).addEventListener('input',persistDraft);$(id).addEventListener('click',persistDraft);}
 
   // 0.9.45: destino de aplicação (desligado = Movimento). Fica gravado como preferência do editor.
   const TRANSFORM_KEY='preferences:apply-transform';let transformTouched=false;
@@ -572,14 +613,18 @@
       // 1.7.7: o editor vê que a espera é do Premiere; o registro guarda quanto cada leitura lenta levou.
       onStall:on=>{if(panelDisposed)return;if(on){hostWaitShown=true;if(!busy)status('O Premiere está demorando para responder ao painel (salvando o projeto ou ocupado com outra tarefa). O take selecionado aparece aqui assim que ele responder.',true);}
         else if(hostWaitShown){hostWaitShown=false;if(!busy)status('O Premiere voltou a responder.');}},
-      onSlow:({what,ms,timedOut})=>note('PREMIERE LENTO: '+what+' levou '+(ms/1000).toFixed(1).replace('.',',')+' s'+(timedOut?' (passou do limite de espera; nenhuma consulta nova foi feita enquanto isso)':'')+'.')});
+      onSlow:({what,ms,timedOut,abandoned})=>note('PREMIERE LENTO: '+what+' levou '+(ms/1000).toFixed(1).replace('.',',')+' s'+(abandoned?' (já substituída por uma leitura nova)':timedOut?' (passou do limite de espera)':'')+'.'),
+      // 1.7.9: leitura sem resposta não segura o clique seguinte.
+      // 1.7.10: clique na timeline: se a leitura demorar, o cartão diz que está lendo em vez de mostrar a seleção anterior.
+      onEvent:()=>{if(!selectionAsked)selectionAsked=Date.now();setTimeout(()=>{if(selectionAsked&&!panelDisposed)updateCard();},ASK_SHOW_MS+20);},
+      onReplace:({ms})=>note('SELEÇÃO: a leitura anterior estava sem resposta havia '+(ms/1000).toFixed(1).replace('.',',')+' s; uma leitura nova foi pedida.')});
   });
 
   // Avisos fora de uma operação (sem checkpoint depois): grava o registro na hora.
   function note(text){log(text);persistLog().catch(()=>{});}
   function notifySequenceFormat(){if(busy||!lastSelected)return;if(tools&&tools.selectionChanged(lastSelected,{formatChanged:true}))status('O formato da sequência mudou. Clique em Analisar rosto para tentar novamente.');controls();}
   if(typeof window!=='undefined')window.AnchorIntegration={get busy(){return busy;},loadedSourceKind(){const d=masks[selectedMask];return d?(d.type==='external-face'?0:1):null;},settingsSnapshot,settingsForTest:settings,updateTarget,refreshSelection,notifySequenceFormat,selectTrackingSource,note,hostStalled:()=>!!(selectionWatcher&&selectionWatcher.stalled)};
-  chooseMode('auto');updateTarget();log('Dynamic Anchor 1.7.7. Calibração de cabeça e enquadramento: 21/11/2026. Entrada: máscara rastreada do projeto salvo.');
+  chooseMode('auto');updateTarget();log('Dynamic Anchor '+version+'. Entrada: máscara rastreada do projeto salvo.');
 })();
 
 

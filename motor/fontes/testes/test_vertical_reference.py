@@ -27,6 +27,23 @@ class VerticalReferenceTests(unittest.TestCase):
  def test_reference_stays_inside_the_contour(self):
   run=run_rows([400.]*30,[500.]*15+[820.]*15,[640.]*30);H.fuse_reference(run)
   for r in run:self.assertTrue(r['headBounds']['top']<=r['trackingPoint']['y']<=r['headBounds']['bottom'])
+ def test_background_merged_into_hair_does_not_drag_the_reference_up(self):
+  # 0.5.5 (take do editor): 2 s parado e, no último 1 s, a cerca viva atrás da cabeça entra no contorno
+  # e o topo sobe 250 px (0,76 altura de rosto) sem o rosto se mexer.
+  n,k=90,30;tops=[400.]*(n-k)+[150.]*k;run=run_rows(tops,[820.]*n,[640.]*n);H.fuse_reference(run)
+  rise=max(610.-r['trackingPoint']['y']for r in run)
+  self.assertLess(rise,70.)                       # na 0.5.4 o ponto subia mais de 150 px
+  self.assertTrue(all(H.REFERENCE_TOP_KEY in r for r in run))
+  self.assertEqual(run[-1]['headBounds']['top'],150.)   # o contorno não muda; só a referência
+ def test_face_bounded_top_keeps_a_nod_within_the_slack(self):
+  # Abaixar a cabeça desce o rosto até 0,2 altura de rosto em relação ao topo: o topo não é limitado.
+  n,k=63,18;faces=[675.]*(n-k)+list(np.linspace(675,740,k));run=run_rows([440.]*n,[860.]*(n-k)+list(np.linspace(860,950,k)),faces)
+  tops,cap=H.reference_tops(run);self.assertEqual(tops,[440.]*n);self.assertAlmostEqual(cap,(675-165-440)/330+H.TOP_ABOVE_FACE_SLACK)
+ def test_absolute_cap_and_missing_face_box(self):
+  run=run_rows([100.]*30,[820.]*30,[640.]*30);tops,cap=H.reference_tops(run)
+  self.assertEqual(cap,H.TOP_ABOVE_FACE_MAX);self.assertAlmostEqual(tops[0],640-165-H.TOP_ABOVE_FACE_MAX*330)   # chapéu enorme ou fundo o trecho todo: teto absoluto
+  for r in run:r.pop('height')
+  tops,cap=H.reference_tops(run);self.assertIsNone(cap);self.assertEqual(tops,[100.]*30)   # sem caixa do rosto: topo do contorno, como antes
  def test_slow_heights_window(self):
   t=np.arange(0,4,1/30)
   nod=np.where(t<3.5,420.,520.);self.assertEqual(H.slow_heights(t,nod,t)[-1],420.)    # 0,5 s de cabeça baixa no fim não muda a altura

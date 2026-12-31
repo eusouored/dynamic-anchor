@@ -2,12 +2,16 @@
 Uso: python gerar_instalador.py <config.json>
 Escreve Config.cs ao lado de Instalador.cs e compila com o csc do .NET Framework 4.
 Caminhos do JSON são relativos à pasta do JSON."""
-import json, subprocess, sys
+import json, re, subprocess, sys
 from pathlib import Path
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 cfg_path = Path(sys.argv[1]).resolve(); here = cfg_path.parent
 c = json.loads(cfg_path.read_text(encoding='utf-8'))
+version = re.fullmatch(r'(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?', c['versao'])
+if not version:
+    raise SystemExit('Versão incompatível com os metadados do executável.')
+assembly_version = version[1] + '.0'
 p = lambda k: (here / c[k]).resolve()
 for k in ('pacote', 'logo', 'icone', 'licenca', 'terceiros'):
     assert p(k).exists(), '%s não encontrado: %s' % (k, p(k))
@@ -46,8 +50,9 @@ info = '\n'.join([
     '[assembly: AssemblyTitle(%s)]' % s('Instalador do ' + c['nome']),
     '[assembly: AssemblyProduct(%s)]' % s(c['nome']),
     '[assembly: AssemblyDescription(%s)]' % s('Instala o plugin %s %s no Adobe Premiere Pro' % (c['nome'], c['versao'])),
-    '[assembly: AssemblyVersion(%s)]' % s(c['versao'] + '.0'),
-    '[assembly: AssemblyFileVersion(%s)]' % s(c['versao'] + '.0'), ''])
+    '[assembly: AssemblyVersion(%s)]' % s(assembly_version),
+    '[assembly: AssemblyFileVersion(%s)]' % s(assembly_version),
+    '[assembly: AssemblyInformationalVersion(%s)]' % s(c['versao']), ''])
 (here / 'AssemblyInfo.cs').write_text(info, encoding='utf-8-sig')
 
 out = p('saida') if (here / c['saida']).parent.exists() else here / Path(c['saida']).name

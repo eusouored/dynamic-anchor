@@ -10,7 +10,7 @@
 
 Painel para o Adobe Premiere Pro (Windows) que acompanha um rosto (ou uma máscara rastreada do próprio Premiere) e enquadra o vídeo automaticamente, gravando os keyframes de posição e escala direto no clipe da timeline.
 
-- **Rosto:** um motor local analisa o take selecionado, você escolhe a pessoa quando há mais de uma, e o enquadramento segue a cabeça inteira (rosto e cabelo).
+- **Rosto:** um motor local analisa o take selecionado, você confirma a pessoa a acompanhar, e o enquadramento segue a cabeça inteira (rosto e cabelo).
 - **Máscara:** usa o trajeto de uma máscara rastreada no Premiere, lido do projeto salvo.
 - **Enquadrar:** zoom automático (sem bordas), fixo ou sem zoom; posição do alvo no quadro ou pelos sliders; destino em Movimento ou num Transformar próprio, com desfoque de movimento (0°, 180°, 360° ou ângulo livre).
 - **Conferir:** cobertura do take, trechos sem medição e navegação até cada um antes de aplicar.
@@ -40,7 +40,15 @@ Requisitos: Windows 10 ou 11 (64 bits) e Premiere Pro 26 ou mais novo. A GPU é 
 | Painel (`plugin/`) | UXP. Lê a seleção e o formato da sequência, pede a análise ao motor, mostra a cobertura e grava os keyframes pela API do Premiere |
 | Motor de rosto (`motor/`) | Serviço HTTP local (porta 47833). YuNet detecta os rostos, um rastreador segue só a pessoa escolhida, e um modelo de segmentação mede a cabeça inteira em cada quadro |
 
-O painel liga o motor sozinho na primeira análise. **Preparar motor** abre uma janela que confere a instalação e mostra cada passo; o relatório fica em `%LOCALAPPDATA%\Dynamic Anchor\motor-rosto\diagnostico.txt`.
+### Dynamic Anchor 1.7.15 · motor 0.5.5
+
+1. Selecione um clipe na timeline. Com o serviço desligado, clique em **Iniciar motor**. O mesmo clique liga o serviço e segue para a escolha da pessoa. Quando o serviço está pronto, o botão mostra **Analisar rosto**.
+2. Confira a cobertura e ajuste o enquadramento. Em **Avançados**, combine **Reduzir tremor** com **Suavização** de 0% a 100%. A redução de tremor atua primeiro. Com 0%, só ela atua quando está ligada.
+3. Clique em **Aplicar rastreamento**. Para rever os ajustes depois, use **Atualizar enquadramento**. Para restaurar o zoom automático, escolha **Automático** no seletor.
+
+**Validação no Premiere 26.5.3.** Durante o teste da 1.7.15, o Premiere parou de responder ao carregar projetos descartáveis, antes de selecionar um clipe. A causa está em aberto. A partida por clique e a troca do rótulo foram verificadas no simulador. Consulte os [resultados e as pendências da versão](../../releases/tag/v1.7.15).
+
+**Preparar motor** abre uma janela que confere a instalação e mostra cada passo. O relatório fica em `%LOCALAPPDATA%\Dynamic Anchor\motor-rosto\diagnostico.txt`.
 
 Na versão 1.7.0 a análise ficou de 20% a 25% mais rápida, com o mesmo resultado quadro a quadro: o vídeo é lido por dois decodificadores que se alternam, a detecção de rosto roda numa etapa própria e a parte sem estado da medição da cabeça roda em paralelo, antes da etapa ordenada.
 
@@ -64,11 +72,11 @@ A entrada do resultado também trata leituras reais de recuperação de perda qu
 
 ### Proteções de inicialização e encerramento
 
-Ao restaurar a área de trabalho, o painel aguarda um clique ou uma tecla dentro dele. Passar o mouse, receber foco ou simplesmente abrir o Premiere não ativa as consultas de seleção ou de status. A conferência de seleção não inicia o motor.
+Ao restaurar a área de trabalho, o painel aguarda uma mudança de seleção na timeline, um clique ou uma tecla dentro do painel. Passar o mouse, receber foco ou simplesmente abrir o Premiere não ativa as consultas de seleção ou de status. A conferência de seleção não inicia o motor.
 
-O motor só é iniciado por uma ação explícita, como Analisar rosto, Iniciar motor ou Preparar motor. O serviço observa os processos do Premiere presentes na sua sessão do Windows quando inicia. Quando todas as instâncias vinculadas encerram, ele cancela o trabalho em andamento, fecha a conexão local e termina, inclusive se o Premiere sair inesperadamente. Não depende de uma mensagem de fechamento enviada pelo painel ou de contatos periódicos pela rede. Sem um Premiere aberto ou sem conseguir monitorá-lo, o serviço não inicia. Abra o Premiere antes de ligar ou preparar o motor.
+O motor só é iniciado por uma ação explícita de análise ou preparação. O serviço observa os processos do Premiere presentes na sua sessão do Windows quando inicia. Quando todas as instâncias vinculadas encerram, ele cancela o trabalho em andamento, fecha a conexão local e termina, inclusive se o Premiere sair inesperadamente. Não depende de uma mensagem de fechamento enviada pelo painel ou de contatos periódicos pela rede. Sem um Premiere aberto ou sem conseguir monitorá-lo, o serviço não inicia. Abra o Premiere antes de ligar ou preparar o motor.
 
-A versão atual é 1.7.7 / motor 0.5.4. O painel exige a proteção `premiere-process-lifetime-v1` para aceitar o motor; uma cópia anterior, mesmo numerada 0.5.4, precisa ser substituída.
+A versão 1.7.15 exige o motor 0.5.5 ou posterior com a proteção `premiere-process-lifetime-v1`. O instalador inclui o motor compatível.
 
 ## Estrutura
 
@@ -106,6 +114,9 @@ Não precisam do Premiere: `testes/harness.js` carrega o `index.html` e o JS rea
 
 ```bash
 node testes/botoes.js
+node testes/startup-safety-ui.js
+node testes/analise-leitura-unica.js
+node testes/tremor-combinado.js
 ```
 
 Explorador de botões: confere a função de cada controle no que é entregue ao Premiere simulado e clica todos os controles visíveis em cada estado.

@@ -30,13 +30,13 @@ function premiere(mode){
  const project={guid:{toString:()=>'proj-1'},path:'C:/projeto.prproj',getActiveSequence:()=>ask(seq)};
  const ppro={Project:{getActiveProject:()=>ask(project)},TickTime:{createWithTicks:t=>tick(Number(t)/TPS),createWithSeconds:tick},
   Metadata:{getXMPMetadata:()=>ask(XMP)},ClipProjectItem:{cast:x=>x},Constants:{},EventManager:{addGlobalEventListener(){},removeGlobalEventListener(){}},
-  Exporter:{exportSequenceFrame:()=>ask(()=>{files.set(lastName,true);return true;})}};
- const files=new Map();let lastName=null;
+   Exporter:{exportSequenceFrame:(_,__,file)=>ask(()=>{files.set(path.basename(file),true);return true;})}};
+  const files=new Map();
  const png=new Uint8Array([137,80,78,71,0,0,0,0,73,69,78,68,174,66,96,130]);
  const folder={nativePath:'C:/tmp',getEntries:async()=>[],getEntry:async n=>{if(!files.has(n))throw Error('missing');return {name:n,getMetadata:async()=>({size:png.length}),read:async()=>png.buffer,delete:async()=>files.delete(n)};}};
  const uxp={storage:{localFileSystem:{getTemporaryFolder:async()=>folder,getFsUrl:f=>'file:///'+f.name},formats:{binary:'binary'}}};
  const realNow=Date.now;
- return {ppro,uxp,setName:n=>{lastName=n;},get calls(){return calls;},get rounds(){return rounds;},reset(){calls=0;rounds=0;}};
+  return {ppro,uxp,get calls(){return calls;},get rounds(){return rounds;},reset(){calls=0;rounds=0;}};
 }
 const load=name=>require(path.join(root,name));
 async function measure(mode,name,fn){
@@ -50,8 +50,7 @@ const flows={
  },
  'troca de take: prévia (leitura + quadro)':async P=>{
   const H=load('preview-host.js');const next=await H.read(P.ppro);
-  const now=Date.now;Date.now=()=>4242;P.setName('anchor-prototype-4242.png');
-  try{await H.capture(P.ppro,P.uxp,next,()=>true,()=>Promise.resolve());}finally{Date.now=now;}
+  await H.capture(P.ppro,P.uxp,next,()=>true,()=>Promise.resolve());
  },
  'conferência leve da seleção (a cada 2,5 s)':async P=>{await load('selection-watch.js').selectionStamp(P.ppro);},
  'Analisar: leituras antes do motor':async P=>{

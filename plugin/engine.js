@@ -38,12 +38,13 @@ function createEngine(ppro, C, checkpoint, options={}) {
     const n = await comp.getParamCount(), list = await Promise.all(range(n).map(i => comp.getParam(i)));
     return list.map((param, index) => ({ param, name: String(param.displayName || ''), index }));
   }
-  async function context(expected=null,all=false) {
-    const project = await ppro.Project.getActiveProject();
+  // pre: projeto, sequência e clipes já lidos agora há pouco (selectionsLight), para não perguntar de novo.
+  async function context(expected=null,all=false,pre=null) {
+    const project = pre ? pre.project : await ppro.Project.getActiveProject();
     if (!project) throw new Error('Abra um projeto no Premiere.');
-    const seq = await project.getActiveSequence();
+    const seq = pre ? pre.seq : await project.getActiveSequence();
     if (!seq) throw new Error('Abra uma sequência.');
-    const items = await (await seq.getSelection()).getTrackItems();
+    const items = pre ? pre.items : await (await seq.getSelection()).getTrackItems();
     const read = await Promise.all((items || []).map(async clip => {
       if (typeof clip.getComponentChain !== 'function') return null;
       const comps = await components(clip);
@@ -600,9 +601,29 @@ function createEngine(ppro, C, checkpoint, options={}) {
     return contexts.map((ctx,i)=>summarize(ctx,selections[i]));
   }
   // 1.7.7: a troca de take lia a seleção duas vezes (identidade e resumo das máscaras). Agora é uma leitura só.
-  async function selectionsWithSummary(){
-    const contexts=await context(null,true),selections=await Promise.all(contexts.map(describe));
+  async function selectionsWithSummary(pre=null){
+    const contexts=await context(null,true,pre),selections=await Promise.all(contexts.map(describe));
     return {selections,summary:contexts.map((ctx,i)=>summarize(ctx,selections[i]))};
+  }
+  // 1.7.10: com vários clipes selecionados, a troca de take lia os efeitos de cada clipe (e do áudio
+  // vinculado): com 24 clipes eram centenas de consultas, e o Premiere levou minutos para responder.
+  // O cartão e a troca de take só precisam da identidade de cada clipe de vídeo. Um clipe só continua
+  // com a leitura completa (o resumo das máscaras dele é barato). Sem a classe de clipe de vídeo no
+  // host, fica a leitura completa de antes. Com mais de LIGHT_BATCH clipes, nem a identidade: o cartão
+  // mostra a quantidade e o lote é lido quando o editor pede (Atualizar, Ler máscara, Aplicar).
+  const LIGHT_BATCH=4;
+  async function selectionsLight(){
+    const Video=ppro.VideoClipTrackItem;
+    if(typeof Video!=='function')return selectionsWithSummary();
+    const project=await ppro.Project.getActiveProject();
+    if(!project)throw new Error('Abra um projeto no Premiere.');
+    const seq=await project.getActiveSequence();
+    if(!seq)throw new Error('Abra uma sequência.');
+    const all=await(await seq.getSelection()).getTrackItems()||[],items=all.filter(item=>item instanceof Video);
+    if(items.length<=1)return selectionsWithSummary({project,seq,items:all});
+    // Muitos clipes (o editor selecionou para mover, por exemplo): só a quantidade.
+    if(items.length>LIGHT_BATCH)return {selections:null,count:items.length,summary:null};
+    return {selections:await Promise.all(items.map(clip=>describe({project,seq,clip}))),summary:null};
   }
   // 1.7.7: tudo o que a análise precisa do Premiere numa leitura só (antes eram quatro leituras
   // completas da seleção: take, formato da sequência, arquivo do clipe e a conferência final).
@@ -716,7 +737,7 @@ function createEngine(ppro, C, checkpoint, options={}) {
     readSourceGeometrySignature:settings=>wantsMotion(settings)?motion().readSourceGeometrySignature(forMotion(settings)):readSourceGeometrySignature(settings),
     verifyManaged:(expected,receipt)=>motionReceipt(receipt)?motion().verifyManaged(expected,receipt):verifyManaged(expected,receipt),
     appliedCheck:(expected,receipt,expectedKeys)=>motionReceipt(receipt)?motion().appliedCheck(expected,receipt,expectedKeys):appliedCheck(expected,receipt,expectedKeys),
-    probe,diagnose,adoptLast,selectionSummary,selectionsWithSummary,analysisSource,navigate,sequenceFormat,selection,selections,saveForRead,exportAnalysisFrame,mediaSource};
+    probe,diagnose,adoptLast,selectionSummary,selectionsWithSummary,selectionsLight,analysisSource,navigate,sequenceFormat,selection,selections,saveForRead,exportAnalysisFrame,mediaSource};
 }
 if (typeof module !== 'undefined') module.exports = {createEngine};
 

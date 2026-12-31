@@ -15,8 +15,10 @@ def repair(rows,cancelled=None):
   if len(report['rejected'])<20:report['rejected'].append({'time':t,'reason':reason})
  def geometry(row):
   # 0.5.4: mesma referência vertical do trajeto (topo + metade da altura lenta), quando conhecida.
-  b=row['headBounds'];h=row.get('_headReferenceHeight')
-  y=min(max(b['top']+h/2,b['top']),b['bottom'])if isinstance(h,(int,float))and math.isfinite(h)and h>0 else(b['top']+b['bottom'])/2
+  # 0.5.5: com o topo limitado pelo rosto (_headReferenceTop), quando conhecido.
+  b=row['headBounds'];h=row.get('_headReferenceHeight');top=row.get('_headReferenceTop',b['top'])
+  top=top if isinstance(top,(int,float))and math.isfinite(top)else b['top']
+  y=min(max(top+h/2,b['top']),b['bottom'])if isinstance(h,(int,float))and math.isfinite(h)and h>0 else(top+b['bottom'])/2
   return b,(b['left']+b['right'])/2,y,max(1,min(b['right']-b['left'],b['bottom']-b['top']))
  def trusted(row):
   b,x,y,size=geometry(row);v=row.get('headVisibility')or{};p=row['trackingPoint']

@@ -6,23 +6,25 @@
 const fs=require('fs'),path=require('path'),os=require('os'),http=require('http'),{spawn}=require('child_process');
 const {launch,open}=require('./harness');
 const [exe,video,ini,fim,outDir]=process.argv.slice(2);fs.mkdirSync(outDir,{recursive:true});
-const PORT=47833;
+// ANCHOR_E2E_PORTA: porta do motor de teste (o painel continua chamando 47833; o simulador redireciona).
+const PORT=Number(process.env.ANCHOR_E2E_PORTA||47833);
 // sequência: ANCHOR_SEQ=LxA (padrão 3840x2160, a mesma do vídeo)
-const [SW_,SH_]=(process.env.ANCHOR_SEQ||'3840x2160').split('x').map(Number),SEQ={width:SW_,height:SH_,pixelAspect:1,fps:60000/1001};
+const [SW_,SH_]=(process.env.ANCHOR_SEQ||'3840x2160').split('x').map(Number),SEQ={width:SW_,height:SH_,pixelAspect:1,fps:Number(process.env.ANCHOR_FPS)||60000/1001};
+const [MW,MH]=(process.env.ANCHOR_MEDIA_SIZE||'3840x2160').split('x').map(Number);
 const get=p=>new Promise(ok=>{http.get({host:'127.0.0.1',port:PORT,path:p,timeout:2000},r=>{let b='';r.on('data',d=>b+=d);r.on('end',()=>{try{ok(JSON.parse(b));}catch(_){ok(null);}});}).on('error',()=>ok(null));});
 const post=p=>new Promise(ok=>{const r=http.request({host:'127.0.0.1',port:PORT,path:p,method:'POST',headers:{'Content-Type':'application/json'}},s=>{s.resume();s.on('end',ok);});r.on('error',()=>ok());r.end('{}');});
 (async()=>{
  const rel={};
  if(await get('/v1/status'))throw Error('a porta '+PORT+' já tem um motor respondendo; desligue-o antes');
  const perfil=fs.mkdtempSync(path.join(os.tmpdir(),'anchor-e2e-'));for(const d of ['local','roaming','temp'])fs.mkdirSync(path.join(perfil,d));
- const env={...process.env,LOCALAPPDATA:path.join(perfil,'local'),APPDATA:path.join(perfil,'roaming'),TEMP:path.join(perfil,'temp'),TMP:path.join(perfil,'temp')};
+ const env={...process.env,ANCHOR_PORTA:String(PORT),LOCALAPPDATA:path.join(perfil,'local'),APPDATA:path.join(perfil,'roaming'),TEMP:path.join(perfil,'temp'),TMP:path.join(perfil,'temp')};
  const motor=spawn(exe,[],{cwd:perfil,env,stdio:'ignore'});
  let st=null;for(let i=0;i<240&&!st;i++){await new Promise(r=>setTimeout(r,500));st=await get('/v1/status');}
  if(!st)throw Error('motor não respondeu');rel.status={service:st.service,version:st.version,samplingModes:st.samplingModes};
  const browser=await launch();
  try{
   const take={name:path.basename(video),inPoint:Number(ini),outPoint:Number(fim),start:0,end:Number(fim)-Number(ini)};
-  const {page,errors}=await open(browser,{width:390,height:1100,selection:'single',status:'ready',realMotor:true,take,media:{mediaPath:video,format:{width:3840,height:2160,pixelAspect:1}},format:SEQ});
+  const {page,errors}=await open(browser,{width:390,height:1100,selection:'single',status:'ready',realMotor:true,motorTarget:PORT,take,media:{mediaPath:video,format:{width:MW,height:MH,pixelAspect:1}},format:SEQ});
   const rostos=[];page.on('response',async r=>{if(r.url().includes('/v1/rostos'))try{rostos.push(await r.json());}catch(_){}});
   await page.waitForFunction(()=>/Motor de rosto \d/.test(document.getElementById('faceState').textContent),null,{timeout:30000}).catch(()=>{});
   rel.antes={faceState:await page.evaluate(()=>document.getElementById('faceState').textContent.trim()),velocidades:await page.evaluate(()=>[...document.querySelectorAll('#taskTrack .b-seg-item')].map(e=>e.textContent.trim()+(e.classList.contains('unavailable')?' (indisponível)':'')))};
@@ -64,6 +66,15 @@ const post=p=>new Promise(ok=>{const r=http.request({host:'127.0.0.1',port:PORT,
    const r=await page.evaluate(()=>{const s=__test.hostWrites[__test.hostWrites.length-1],k=__test.appliedKeys[__test.appliedKeys.length-1];const xs=k.map(v=>v[0]),ys=k.map(v=>v[1]);
     return {destino:s.destination,quadrosOrigem:s.sourceTimes.length,keyframes:k.length,W:s.W,H:s.H,fps:s.fps,faixaX:[Math.min(...xs),Math.max(...xs)].map(v=>+v.toFixed(1)),faixaY:[Math.min(...ys),Math.max(...ys)].map(v=>+v.toFixed(1)),escala:[...new Set(k.map(v=>+v[2].toFixed(3)))].slice(0,5),trajeto:document.getElementById('trajectoryState').textContent.trim(),status:document.getElementById('status').textContent.trim()};});
    rel.aplicar=r;await page.screenshot({path:path.join(outDir,'apos-aplicar.png'),fullPage:true});
+   if(process.env.ANCHOR_REF_ANTIGA){
+    // 1.7.11: trajeto salvo feito pelo motor 0.5.4 (sem o topo limitado pelo rosto): Aplicar refaz a análise antes de gravar.
+    const antes=await page.evaluate(()=>{const vr=__test.realData.trackingReference.stabilization.verticalReference;delete vr.top;__test.realData=JSON.parse(JSON.stringify(__test.realData));return {writes:__test.hostWrites.length,linhas:__test.realData.rows.length};});
+    await page.evaluate(()=>document.getElementById('btnApply').click());
+    await page.waitForFunction(n=>__test.hostWrites.length>n&&!AnchorIntegration.busy,antes.writes,{timeout:180000}).catch(()=>{});
+    rel.referenciaAntiga=await page.evaluate(()=>({reanalisou:/REANÁLISE ANTES DE APLICAR/.test(document.getElementById('log').value),aplicou:__test.hostWrites.length,
+     topo:(__test.realData.trackingReference.stabilization.verticalReference||{}).top||null,status:document.getElementById('status').textContent.trim()}));
+    rel.referenciaAntiga.gravacoesAntes=antes.writes;
+   }
    if(process.env.ANCHOR_EXPERIMENTO){
     // Mesmo trajeto real, uma mudança por vez: mede quanto cada controle muda os keyframes gravados.
     const aplicar=async()=>{const n=await page.evaluate(()=>{const n=__test.hostWrites.length;document.getElementById('btnApply').click();return n;});
@@ -98,4 +109,5 @@ const post=p=>new Promise(ok=>{const r=http.request({host:'127.0.0.1',port:PORT,
  }finally{await browser.close();await post('/v1/encerrar');await new Promise(r=>setTimeout(r,1500));try{motor.kill();}catch(_){}}
  fs.writeFileSync(path.join(outDir,'motor-real.json'),JSON.stringify(rel,null,1));
  console.log(JSON.stringify(rel,null,1));
+ if(!rel.aplicar||rel.aplicar.keyframes<2||rel.errosJS.length)process.exitCode=1;
 })().catch(e=>{console.error(e);process.exit(1);});

@@ -44,9 +44,25 @@ const PRONTO={selection:'single',status:'ready',trajectory:true};
 const DESLIGADO={selection:'single',status:'offline'};
 
 async function funcoes(browser){
- await caso(browser,'Iniciar motor',DESLIGADO,async p=>{await click(p,'#btnFaceStart');await p.waitForTimeout(300);const l=await t(p,'__test.launches');ok('Iniciar motor abre motor-rosto\\iniciar-motor.bat',l.some(x=>/\\motor-rosto\\iniciar-motor\.bat$/.test(x)),l);});
+ await caso(browser,'Acoes redundantes',DESLIGADO,async p=>{
+  ok('Atalhos duplicados de motor e zoom removidos',await p.locator('#btnFaceStart,#btnResetZoom').count()===0,null);
+ });
  await caso(browser,'Preparar motor',DESLIGADO,async p=>{await click(p,'#btnFacePrepare');await p.waitForTimeout(300);const l=await t(p,'__test.launches');ok('Preparar motor abre motor-rosto\\preparar-motor.bat',l.some(x=>/\\motor-rosto\\preparar-motor\.bat$/.test(x)),l);});
- await caso(browser,'Analisar com motor desligado',DESLIGADO,async p=>{await click(p,'#btnFaceAuto');await p.waitForTimeout(1500);const l=await t(p,'__test.launches');ok('Analisar rosto com motor desligado liga o motor sozinho',l.some(x=>/iniciar-motor\.bat$/.test(x)),{launches:l,status:await txt(p,'status')});});
+ await caso(browser,'Analisar com motor desligado',DESLIGADO,async p=>{
+  ok('Ação principal mostra Iniciar motor com serviço desligado',await txt(p,'btnFaceAuto')==='Iniciar motor',null);
+  await p.evaluate(()=>{
+   const shell=window.require('uxp').shell,openPath=shell.openPath;
+   shell.openPath=async path=>{const answer=await openPath(path);__test.status='ready';return answer;};
+   window.AnchorFaceOptions.client.faces=async job=>({
+    requestId:job.requestId,selection:job.selection,time:job.inPoint,faces:[{id:1,x:240,y:180,width:80,height:100}]
+   });
+  });
+  await click(p,'#btnFaceAuto');
+  await p.waitForFunction(()=>!document.getElementById('faceChooser').classList.contains('hidden'),null,{timeout:6000});
+  const launches=await t(p,'__test.launches');
+  ok('Analisar rosto liga o motor e chega à escolha de pessoa',launches.length===1&&/iniciar-motor\.bat$/.test(launches[0]),launches);
+  ok('A mesma ação passa a mostrar Analisar rosto',await txt(p,'btnFaceAuto')==='Analisar rosto',null);
+ });
  await caso(browser,'Analisar com motor sem resposta',{selection:'single',status:'timeout'},async p=>{await click(p,'#btnFaceAuto');await p.waitForTimeout(1500);const l=await t(p,'__test.launches');ok('Analisar rosto com motor sem resposta liga o motor (não fica em ocupado)',l.some(x=>/iniciar-motor\.bat$/.test(x)),{launches:l,status:await txt(p,'status')});});
  await caso(browser,'Velocidade',DESLIGADO,async p=>{
   const itens=await p.evaluate(()=>[...document.querySelectorAll('#taskTrack .b-seg-item')].map(e=>e.textContent.trim()));
@@ -61,6 +77,8 @@ async function funcoes(browser){
   await editar(p,'scalePercent',30);s=await aplicar(p);ok('Porcentagem do zoom fixo (30) chega à gravação',s.opt.scalePercent===30,s.opt.scalePercent);
   await escolher(p,'bZoomBox',2);ok('Sem zoom esconde o campo de porcentagem',!(await visivel(p,'#fixedRow')),null);
   s=await aplicar(p);ok('Sem zoom grava escala padrão (resetScale, 0 %)',s.resetScale===true&&s.opt.scalePercent===0,{resetScale:s.resetScale,pct:s.opt.scalePercent,mode:s.opt.scaleMode});
+  await escolher(p,'bZoomBox',0);
+  s=await aplicar(p);ok('Selecionar Automático novamente restaura o zoom automático',s.opt.scaleMode==='auto',s.opt.scaleMode);
  });
  await caso(browser,'Sliders e Voltar ao centro',PRONTO,async p=>{
   await tecla(p,'offsetX','ArrowUp',5);await tecla(p,'offsetY','ArrowUp',3);
@@ -187,4 +205,5 @@ async function varredura(browser){
  const semEfeito=R.varredura.filter(v=>!v.mudou&&!v.disabled),comErro=R.varredura.filter(v=>v.erros.length);
  fs.mkdirSync(path.dirname(saida),{recursive:true});fs.writeFileSync(saida,JSON.stringify(R,null,1));
  console.log(JSON.stringify({funcoes:R.funcoes.length,falhas:falhas.length,varridos:R.varredura.length,semEfeito:semEfeito.map(v=>v.estado+': '+v.id+' ('+v.label+')'),comErro:comErro.map(v=>({c:v.estado+': '+v.id,e:v.erros})),erros:R.erros},null,1));
+ if(falhas.length||semEfeito.length||comErro.length||R.erros.length)process.exitCode=1;
 })();

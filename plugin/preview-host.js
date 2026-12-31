@@ -1,5 +1,6 @@
 'use strict';
 const G=require('./preview-geometry.js');
+let captureSequence=0,cleanedFolder=false;
 function seconds(value){if(!value||typeof value.seconds!=='number'||!Number.isFinite(value.seconds))throw Error('O Premiere não informou o tempo do trecho.');return value.seconds;}
 async function read(ppro){
   const project=await ppro.Project.getActiveProject();if(!project)throw Error('Abra um projeto no Premiere.');
@@ -8,13 +9,18 @@ async function read(ppro){
   const [rect,settings,selection]=await Promise.all([sequence.getFrameSize(),sequence.getSettings(),sequence.getSelection()]);
   const [pixelAspect,items]=await Promise.all([settings.getVideoPixelAspectRatio(),selection.getTrackItems()]);
   const format=G.format(rect.width===undefined?rect.right-rect.left:rect.width,rect.height===undefined?rect.bottom-rect.top:rect.height,pixelAspect);
-  const isVideo=await Promise.all((items||[]).map(async clip=>{
+  // 1.7.10: com vários clipes de vídeo selecionados não há prévia; não lê os efeitos de cada um
+  // (com 24 clipes eram centenas de consultas). Sem a classe de clipe de vídeo no host, lê como antes.
+  const Video=ppro.VideoClipTrackItem,known=typeof Video==='function';
+  const candidates=known?(items||[]).filter(clip=>clip instanceof Video):(items||[]);
+  if(known&&candidates.length>1)return{sequence,format,key:null,name:'Selecione apenas um take',reason:'Selecione um único clipe de vídeo.'};
+  const isVideo=await Promise.all(candidates.map(async clip=>{
     if(!clip||typeof clip.getComponentChain!=='function')return false;
     const chain=await clip.getComponentChain(),n=await chain.getComponentCount();
     const comps=await Promise.all(Array.from({length:n},(_,i)=>chain.getComponentAtIndex(i)));
     return (await Promise.all(comps.map(comp=>comp.getMatchName()))).some(match=>/AE\.ADBE Motion/i.test(match));
   }));
-  const video=(items||[]).filter((_,i)=>isVideo[i]);
+  const video=candidates.filter((_,i)=>isVideo[i]);
   if(video.length!==1)return{sequence,format,key:null,name:video.length?'Selecione apenas um take':'Nenhum take selecionado',reason:video.length?'Selecione um único clipe de vídeo.':'Selecione um take na timeline.'};
   const clip=video[0];
   const [name,startTime,endTime,track,timebase,inTime,outTime,item]=await Promise.all([clip.getName(),clip.getStartTime(),clip.getEndTime(),clip.getTrackIndex(),sequence.getTimebase(),clip.getInPoint(),clip.getOutPoint(),clip.getProjectItem()]);
@@ -31,12 +37,20 @@ async function capture(ppro,uxp,expected,isCurrent,wait=ms=>new Promise(resolve=
   // A releitura completa antes de exportar só repetia consultas. A conferência depois da exportação continua.
   if(!expected||!expected.key||!isCurrent())throw Error('A seleção mudou antes da captura.');
   const before=expected;
-  const fs=uxp.storage.localFileSystem,folder=await fs.getTemporaryFolder(),size=G.fit(expected.format.ratio,960,960,960),name='anchor-prototype-'+Date.now()+'.png';
+  const fs=uxp.storage.localFileSystem,folder=await fs.getTemporaryFolder(),size=G.fit(expected.format.ratio,960,960,960),name='anchor-prototype-'+Date.now()+'-'+(++captureSequence)+'.png';
   let file=null;
   try{
     // Reload can interrupt asynchronous unload cleanup. Only our own PNGs in
     // this plugin's private temporary folder are eligible for removal.
-    for(const old of await folder.getEntries())if(/^anchor-prototype-\d+(?:-gray)?\.png$/.test(old.name))try{await old.delete();}catch(_){}
+    if(!cleanedFolder){
+      cleanedFolder=true;
+      const staleBefore=Date.now()-60000;
+      for(const old of await folder.getEntries()){
+        const match=/^anchor-prototype-(\d+)(?:-\d+|-gray)?\.png$/.exec(old.name);
+        if(match&&Number(match[1])<staleBefore)try{await old.delete();}catch(_){}
+      }
+    }
+    if(!isCurrent())throw Error('A seleção mudou antes da captura.');
     const fullPath=folder.nativePath.replace(/[\\/]+$/,'')+'/'+name;
     // Keep Premiere's exact clip time. A seconds round-trip at a cut can land
     // before its frame boundary. A quarter-frame inset stays in the first frame
@@ -49,6 +63,7 @@ async function capture(ppro,uxp,expected,isCurrent,wait=ms=>new Promise(resolve=
     if(ok!==true)throw Error('O Premiere não exportou o primeiro frame.');
     let ready=false;
     for(let attempt=0;attempt<50;attempt++){
+      if(!isCurrent())break;
       try{
         file=await folder.getEntry(name);
         if((await file.getMetadata()).size>0){
@@ -66,6 +81,6 @@ async function capture(ppro,uxp,expected,isCurrent,wait=ms=>new Promise(resolve=
     // 1.7.7: quem chama troca o "isCurrent" a cada troca de take; uma releitura completa aqui só somava consultas.
     if(!isCurrent())throw Error('A seleção mudou durante a captura.');
     return{file,url:fs.getFsUrl(file),width:size.width,height:size.height};
-  }catch(error){if(file)try{await file.delete();}catch(_){}throw error;}
+  }catch(error){try{await (file||await folder.getEntry(name)).delete();}catch(_){}throw error;}
 }
 module.exports={read,capture,seconds};

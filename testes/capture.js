@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('fs'),path=require('path');
 const {launch,open}=require('./harness');
-const OUT=path.join(__dirname,'out');const report={environment:'SIMULAÃ‡ÃƒO: Chromium headless com index.html e JS reais do painel; Premiere, motor, seleÃ§Ã£o e gravaÃ§Ã£o simulados por testes/harness.js',shots:[],checks:[],errors:[]};
+const OUT=path.join(__dirname,'out');const report={environment:'SIMULAÇÃO: Chromium headless no container, index.html e JS reais da Dynamic Anchor 1.6.0 (1.5.15 + correções do painel + interface nova); Premiere, motor, seleção e gravação no host simulados pelo harness work/ui-audit/mission-review/harness.js',shots:[],checks:[],errors:[]};
 const check=(name,ok,detail)=>report.checks.push({name,ok:!!ok,detail});
 async function shot(page,file,el){const p=path.join(OUT,file);if(el)await page.locator(el).screenshot({path:p});else await page.screenshot({path:p});report.shots.push(file);}
 async function geom(page){return page.evaluate(()=>{const r=e=>{const b=document.getElementById(e)?.getBoundingClientRect();return b&&{x:b.x,y:b.y,w:b.width,h:b.height};};return {frame:r('targetFrame'),dot:r('targetDot'),overflow:document.body.scrollWidth>innerWidth+1,take:document.getElementById('takeName').textContent.trim(),face:document.getElementById('faceState').textContent.trim(),status:document.getElementById('status').textContent.trim(),apply:document.getElementById('btnApply').disabled,analyze:document.getElementById('btnFaceAuto').disabled,trajectory:document.getElementById('trajectoryState').textContent.trim()};});}
@@ -38,4 +38,7 @@ function centered(g){if(!g.frame||!g.dot)return {ok:false};const dx=(g.dot.x+g.d
   await shot(page,`08-enquadrar-${label}-dark.png`,'#targetFrame');await page.close();
  }
 }catch(e){report.errors.push(String(e.stack||e));}finally{await browser.close();fs.writeFileSync(path.join(OUT,'capturas-simuladas.json'),JSON.stringify(report,null,2));}
-console.log(JSON.stringify({shots:report.shots.length,failed:report.checks.filter(c=>!c.ok),errors:report.errors,zoom:report.zoomAuto,sample:report['03-apos-analise-dark-normal-390x760'],after:report['04-apos-aplicar-dark-normal-390x760']},null,1));})();
+const failed=report.checks.filter(c=>!c.ok);
+console.log(JSON.stringify({shots:report.shots.length,failed,errors:report.errors,zoom:report.zoomAuto,sample:report['03-apos-analise-dark-normal-390x760'],after:report['04-apos-aplicar-dark-normal-390x760']},null,1));
+if(failed.length||report.errors.length)process.exitCode=1;
+})();

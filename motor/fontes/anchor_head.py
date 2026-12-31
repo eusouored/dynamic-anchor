@@ -1,5 +1,5 @@
 """Selected whole-head reference. Face boxes remain original observations."""
-import copy,hashlib,importlib.util,sys,time
+import copy,hashlib,importlib.util,math,sys,time
 from pathlib import Path
 import cv2
 import numpy as np
@@ -234,9 +234,40 @@ def slow_heights(times,heights,queries,window=HEAD_HEIGHT_WINDOW_SECONDS):
   else:out[i]=float(heights[int(np.argmin(np.abs(times-queries[i])))])
  return out
 
-def reference_y(bounds,height):
+REFERENCE_TOP_KEY='_headReferenceTop'
+# 0.5.5: com um fundo escuro logo acima da cabeça (cerca viva, folhagem), o modelo junta o fundo ao
+# cabelo e o topo do contorno sobe. No take do editor chegou a 1,1 altura de rosto acima do rosto; nas
+# bancadas o normal é 0,35 e 99% fica abaixo de 0,81. Como a referência da 0.5.4 parte do topo, o
+# ponto subia junto e o enquadramento deixava sobra acima da cabeça. O topo usado na referência fica
+# limitado ao normal da pessoa no trecho (mediana) mais uma folga, e nunca passa do teto absoluto.
+# O contorno em si (headBounds) não muda.
+TOP_ABOVE_FACE_MAX=.85
+TOP_ABOVE_FACE_SLACK=.2
+TOP_REFERENCE='face-bounded-head-top-v1'
+
+def face_box(row):
+ """Topo e altura do rosto da linha (x, y são o centro do rosto), ou None."""
+ fh,fy=row.get('height'),row.get('y')
+ if isinstance(fh,(int,float))and isinstance(fy,(int,float))and math.isfinite(fh)and math.isfinite(fy)and fh>0:return float(fy)-float(fh)/2,float(fh)
+ return None
+
+def bounded_top(row,cap):
+ """Topo do contorno, sem passar de cap alturas de rosto acima do topo do rosto."""
+ b=row['headBounds'];top=float(b['top']);face=face_box(row)
+ if cap is not None and face:top=max(top,face[0]-cap*face[1])
+ return min(top,float(b['bottom']))
+
+def reference_tops(rows):
+ """Topo da cabeça para a referência vertical de cada linha e o limite usado (alturas de rosto acima do rosto)."""
+ above=[(face[0]-r['headBounds']['top'])/face[1]for r in rows for face in [face_box(r)]if face]
+ if not above:return [float(r['headBounds']['top'])for r in rows],None
+ cap=min(TOP_ABOVE_FACE_MAX,float(np.median(above))+TOP_ABOVE_FACE_SLACK)
+ return [bounded_top(r,cap)for r in rows],cap
+
+def reference_y(bounds,height,top=None):
  """Altura do ponto de referência: topo da cabeça + metade da altura lenta, dentro do contorno."""
- return float(min(max(bounds['top']+height/2,bounds['top']),bounds['bottom']))
+ top=float(bounds['top']if top is None else top)
+ return float(min(max(top+height/2,bounds['top']),bounds['bottom']))
 
 def fuse_reference(run):
  """Follow stabilized facial motion; only the measured head-to-face offset is low-pass.
@@ -249,15 +280,18 @@ def fuse_reference(run):
  centre followed the chin and the frame cut the hair (and the jaw moved it while talking).
  """
  observed=[r for r in run if r['headBounds']['source']=='segmented']
- times=np.array([r['time']for r in observed]);heights=np.array([r['headBounds']['bottom']-r['headBounds']['top']for r in observed],float)
+ # 0.5.5: topo limitado pelo rosto (fundo confundido com cabelo não puxa a referência para cima).
+ tops,cap=reference_tops(observed)
+ times=np.array([r['time']for r in observed]);heights=np.array([r['headBounds']['bottom']-t for r,t in zip(observed,tops)],float)
  slow_observed=slow_heights(times,heights,times)
- offsets=np.array([[(r['headBounds']['left']+r['headBounds']['right'])/2-r['faceTrackingPoint']['x'],reference_y(r['headBounds'],h)-r['faceTrackingPoint']['y']]for r,h in zip(observed,slow_observed)])
+ offsets=np.array([[(r['headBounds']['left']+r['headBounds']['right'])/2-r['faceTrackingPoint']['x'],reference_y(r['headBounds'],h,t)-r['faceTrackingPoint']['y']]for r,h,t in zip(observed,slow_observed,tops)])
  from anchor_fit import linear_offsets
  run_times=np.array([r['time']for r in run]);fitted=linear_offsets(times,offsets,run_times,OFFSET_SIGMA_SECONDS);slow=slow_heights(times,heights,run_times)
- for row,offset,h in zip(run,fitted,slow):
+ run_tops=[bounded_top(r,cap)for r in run]
+ for row,offset,h,t in zip(run,fitted,slow,run_tops):
   point={axis:float(row['faceTrackingPoint'][axis]+offset[j])for j,axis in enumerate(('x','y'))}
   b=row['headBounds'];point['y']=float(min(max(point['y'],b['top']),b['bottom']))
-  row['trackingPoint']=point;row[REFERENCE_HEIGHT_KEY]=float(h)
+  row['trackingPoint']=point;row[REFERENCE_HEIGHT_KEY]=float(h);row[REFERENCE_TOP_KEY]=float(min(t,b['bottom']))
 
 
 def read_plan(groups,observations,fps,in_point):
@@ -376,7 +410,7 @@ def finish_head(job,options,progress,started,model_ready,face_done,base,groups,m
  deshake_reports=[deshake(run,fps)for run in runs]
  # A altura lenta só serve aos estágios do motor; não sai no trajeto.
  for run in runs:
-  for row in run:row.pop(REFERENCE_HEIGHT_KEY,None)
+  for row in run:row.pop(REFERENCE_HEIGHT_KEY,None);row.pop(REFERENCE_TOP_KEY,None)
  primary=max(runs,key=len);base['rows']=primary;base['segments']=[dict(start=run[0]['time'],end=run[-1]['time'],samples=len(run),primary=run is primary,rows=[]if run is primary else run)for run in runs]
  expected=int(np.ceil((job['outPoint']-job['inPoint'])*fps-1e-7));base['coverage']=round(min(1.,len(primary)/expected),4)
  base['trackingReference']=dict(method=METHOD,offset=dict(x=0,y=0),sampling=dict(method='fixed-stride-v1',step=step),model=dict(name='bisenet-resnet18-head',sha256=MODEL_SHA,runtime='onnxruntime'),applicationSampling=dict(method='analyzed-source-frames-v1',frameMapping='nearest-sequence-frame-v1'),smoothing=dict(method='robust-local-quadratic-v1',windowSeconds=.14),stabilization=dict(method='face-motion-head-offset-v1',offsetSigmaSeconds=OFFSET_SIGMA_SECONDS,measuredOffsetsOnly=True,maxHeadFraction=.5,headLossFallback='selected-face-scale-bidirectional-shape-v2',visualMotion='similarity-reference-v1',contourMotion='selected-headwear-top-motion-v3',headwearAdaptation=dict(method='visible-accessory-hysteresis-v1',seconds=.2,presentFraction=.12,absentFraction=.02,minimumVisibleParts=2),occlusionMotion=OCCLUSION_METHOD,shapeValidation='face-relative-temporal-shape-v1',offsetSupport='bounded-observed-envelope-v1',gapRecovery='bidirectional-csrt-head-gap-v1',occlusionMaxFraction=.06,occlusionBlendSeconds=.15,occlusionSigmaSeconds=.4),association=dict(method=SELECTION,identityVerified=False,instanceSeparation='face-seeded-competitive-v1'))
@@ -387,7 +421,7 @@ def finish_head(job,options,progress,started,model_ready,face_done,base,groups,m
  base['quality']=R.medir_qualidade(primary,fps,[])
  base['trackingReference']['stabilization']['contourMotion']='selected-headwear-top-motion-v4-supported'
  base['trackingReference']['stabilization']['transitionDeshake']=dict(method=DESHAKE_METHOD,windowSeconds=DESHAKE_WINDOW)
- base['trackingReference']['stabilization']['verticalReference']=dict(method=VERTICAL_REFERENCE,heightWindowSeconds=HEAD_HEIGHT_WINDOW_SECONDS)
+ base['trackingReference']['stabilization']['verticalReference']=dict(method=VERTICAL_REFERENCE,heightWindowSeconds=HEAD_HEIGHT_WINDOW_SECONDS,top=dict(method=TOP_REFERENCE,maxAboveFace=TOP_ABOVE_FACE_MAX,slackAboveFace=TOP_ABOVE_FACE_SLACK))
  base['trackingReference']['association']['instanceVerification']='dual-crop-support-v1'
  stats['headInstanceVerification']=dict(method='dual-crop-support-v1',**getattr(parser,'instance_checks',{}))
  stats['trajectoryDeshake']=dict(method=DESHAKE_METHOD,rows=sum(r['rows']for r in deshake_reports),transitions=sum(r['transitions']for r in deshake_reports),propagatedRows=sum(r['propagatedRows']for r in deshake_reports),maxCorrectionPixels=max([r['maxCorrectionPixels']for r in deshake_reports]or[0.]))

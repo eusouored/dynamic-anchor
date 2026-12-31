@@ -54,7 +54,7 @@ function unwrapAngles(frames) {
 // para dentro (a janela truncada deslocava até 150 px com 100 % de suavização).
 function smooth(frames, win) {
   if (!win || win < 2) return frames;
-  const h = Math.floor(win / 2), last = frames.length - 1;
+  const h = Math.floor(win / 2), last = frames.length - 1, count = 2 * h + 1;
   if (last < 1) return frames;
   const at = (i, key) => {
     if (i >= 0 && i <= last) return frames[i][key];
@@ -63,14 +63,28 @@ function smooth(frames, win) {
     m = Math.max(0, Math.min(last, m));
     return 2 * frames[edge][key] - frames[m][key];
   };
-  return frames.map((f, i) => {
-    let sx = 0, sy = 0, sa = 0, n = 0;
-    for (let k = i - h; k <= i + h; k++) { sx += at(k, 'x'); sy += at(k, 'y'); sa += at(k, 'angle'); n++; }
-    return { ...f, x: sx / n, y: sy / n, angle: sa / n };
+  const canSlide = frames.every(frame => Number.isFinite(frame.x) && Number.isFinite(frame.y) && Number.isFinite(frame.angle));
+  let x, y, angle;
+  return frames.map((frame, i) => {
+    // Recompute once per window to bound floating-point drift over long clips.
+    if (!canSlide || i % count === 0) {
+      x = y = angle = 0;
+      for (let k = i - h; k <= i + h; k++) {
+        x += at(k, 'x');
+        y += at(k, 'y');
+        angle += at(k, 'angle');
+      }
+    } else {
+      const leaving = i - h - 1, entering = i + h;
+      x += at(entering, 'x') - at(leaving, 'x');
+      y += at(entering, 'y') - at(leaving, 'y');
+      angle += at(entering, 'angle') - at(leaving, 'angle');
+    }
+    return { ...frame, x: x / count, y: y / count, angle: angle / count };
   });
 }
 
-// ---------- Reduzir tremor (EXPERIMENTAL, desligado por padrão) ----------
+// ---------- Reduzir tremor (desligado por padrão) ----------
 // reports/30 (bancada) e reports/31 (esta implementação). Só entra quando opt.tremor existe;
 // sem ele, anchorFraming é exatamente o de antes (média móvel smoothWin, inclusive em 0 %).
 //
@@ -182,8 +196,6 @@ function tremorFilter(frames, t) {
   }
   return out;
 }
-// Suavização usada no cálculo: sem opt.tremor, a média móvel de sempre; com ele, filtro de
-// tremor na posição e a média móvel smoothWin só no ângulo (rotação), como hoje.
 function motionRows(frames) {
   if(!frames.some(f=>f&&f.trackingPoint!==undefined))return frames;
   return frames.map(f=>{

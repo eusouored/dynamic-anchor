@@ -54,7 +54,6 @@ function initializeFacePanel({$,engine,workflow,repository=null,run,status,log,d
     let summary='';try{summary=typeof framingSummary==='function'?framingSummary():'';}catch(_){summary='';}
     const on=autoApply();
     try{$('faceAutoFraming').textContent=on?'Aplica sozinho com: '+(summary||'o enquadramento atual')+'. Falhas curtas do rosto são emendadas e perdas longas mantêm o enquadramento; se uma retomada parecer outra pessoa, nada é aplicado.':'Só analisa; nada é aplicado. Depois, confira o enquadramento e clique em Aplicar.';}catch(_){}
-    try{const title=$('btnFaceAuto').querySelector&&$('btnFaceAuto').querySelector('.file-title');if(title)title.textContent=on?'Rastrear rosto e aplicar':'Analisar rosto';}catch(_){}
   }
   const record=async text=>{trace(text);try{await persistLog();}catch(_){}};
   const sec=n=>Number(n).toFixed(1).replace('.',',');
@@ -145,9 +144,13 @@ function initializeFacePanel({$,engine,workflow,repository=null,run,status,log,d
   // and selection refreshes merely render the combined current state.
   function renderAvailability(){
     if(disposed)return;
-    const busy=externalBusy||running,noSelection=!current;$('btnFaceAuto').disabled=busy||noSelection;$('btnFaceAuto').setAttribute('aria-disabled',String(busy||noSelection));
+    const busy=externalBusy||running,noSelection=!current,analyze=$('btnFaceAuto');
+    analyze.disabled=busy||noSelection;
+    analyze.setAttribute('aria-disabled',String(analyze.disabled));
+    const label=analyze.querySelector('.file-title');
+    const caption=engineState==='offline'||engineState==='outdated'?'Iniciar motor':'Analisar rosto';
+    if(label&&label.textContent!==caption)label.textContent=caption;
     setButton('btnFaceCancel',running||preparing||!!orphanTaskId,(running&&!cancelled)||(!running&&(preparing||!!orphanTaskId)));{const c=$('btnFaceCancel');if(c)c.textContent=running?'Cancelar análise':preparing?'Parar de esperar':orphanTaskId?'Cancelar análise anterior':'Cancelar análise';}
-    setButton('btnFaceStart',!running&&['offline','outdated','incompatible','error'].includes(engineState),!busy);
     setButton('btnFacePrepare',!running&&['offline','outdated','incompatible','error'].includes(engineState),!busy&&!preparing);
     setButton('btnFaceDiagnose',!running&&engineState==='ready',!busy);
     // "Trocar pessoa" só existe depois que este take já tem uma pessoa escolhida.
@@ -164,7 +167,7 @@ function initializeFacePanel({$,engine,workflow,repository=null,run,status,log,d
     catch(error){engineState=error&&['outdated','incompatible','permission'].includes(error.code)?error.code:'offline';
       if(disposed)return null;
       trace('consulta inicial: '+E.describe(error));
-      readyText=engineState==='offline'?'Motor de rosto desligado. Clique em Analisar rosto para ligá-lo automaticamente (o Windows pode pedir confirmação na primeira vez). Se o motor não ligar, use Preparar motor.':E.describe(error);showCurrent();return null;}
+      readyText=engineState==='offline'?'Motor de rosto desligado. Selecione um take e clique em Iniciar motor para ligar o serviço e analisar o rosto. Se o motor não ligar, use Preparar motor.':E.describe(error);showCurrent();return null;}
     finally{if(!disposed)renderAvailability();}
   }
   // Abre um .bat da pasta motor-rosto pelo shell do UXP (o Windows pede confirmação na primeira vez).
@@ -694,15 +697,10 @@ function initializeFacePanel({$,engine,workflow,repository=null,run,status,log,d
     finally{renderAvailability();}
   }));
   listen($('btnFaceCancel'),'click',()=>{if(!running){if(preparing){prepareStop=true;renderAvailability();}else if(orphanTaskId){const id=orphanTaskId;orphanTaskId=null;renderAvailability();client.cancel(id).then(()=>say('Análise anterior cancelada. Clique em Analisar rosto de novo.')).catch(e=>say('Não foi possível cancelar a análise anterior: '+E.describe(e)));}return;}cancelled=true;say('Cancelando… nada será aplicado.');renderAvailability();});
-  listen($('btnFaceStart'),'click',()=>run(async()=>{
-    try{await ensureEngine();showCurrent();status('Motor de rosto ligado.');}
-    catch(error){fail(error);throw (error instanceof Error&&error.message)?error:E.toError(error);}
-    finally{renderAvailability();}
-  }));
   // A medida da composição acompanha os controles de enquadramento.
   let detailsTimer=null;const scheduleDetails=()=>{if(disposed)return;detailsEpoch++;updateAutoText();if(detailsTimer)clearTimeout(detailsTimer);detailsTimer=setTimeout(()=>{detailsTimer=null;if(!disposed)refreshDetails().catch(()=>{});},120);};
   for(const id of ['offsetX','offsetY','scalePercent','maxScale','smoothWin','tremorFilter','useRot','maxRot','deadzone','useTransform','centerTarget','faceSize','faceHeadroom'])for(const type of ['change','input']){try{listen($(id),type,scheduleDetails);}catch(_){}}
-  for(const id of ['modeAuto','modeFixed','modeNone','btnResetOffset','btnResetZoom'])try{listen($(id),'click',scheduleDetails);}catch(_){}
+  for(const id of ['modeAuto','modeFixed','modeNone','btnResetOffset'])try{listen($(id),'click',scheduleDetails);}catch(_){}
   (async()=>{if(disposed)return;try{const p=repository&&await repository.read('face-composition-prefs');if(disposed)return;if(p&&p.payload){$('faceSize').value=String(p.payload.size);$('faceHeadroom').value=String(p.payload.room);}}catch(_){}})();
   for(const [name,m] of Object.entries(SAMPLING))try{listen($(m.id),'click',()=>{if(disposed||$(m.id).disabled||running)return;samplingTouched=true;sampling=name;showSampling();
         (async()=>{try{const sel=current;if(!sel)return;const d=await workflow.load(sel);const msg=speedMismatch(d&&d.masks&&d.masks[0]);if(msg&&!disposed)status(msg);}catch(_){}})();
@@ -713,8 +711,15 @@ function initializeFacePanel({$,engine,workflow,repository=null,run,status,log,d
   if(probeOnStart)require('./startup.js').gate.onActive(()=>probe());
   function dispose(){if(disposed)return;disposed=true;if(running)cancelled=true;if(detailsTimer!==null){clearTimeout(detailsTimer);detailsTimer=null;}for(const [target,type,handler,options]of listeners)try{target.removeEventListener(type,handler,options);}catch(_){}listeners.length=0;pendingChoice=null;}
   // Velocidade escolhida diferente da usada no trajeto carregado: aplicar daria o resultado antigo.
+  // 1.7.11: trajeto do motor 0.5.4 (referência pelo topo do contorno sem limite pelo rosto). Com fundo
+  // escuro atrás da cabeça ele deixava sobra acima dela; aplicar o salvo repetiria o erro.
+  function referenceOutdated(d){
+    const vr=d&&d.type==='external-face'&&d.trackingReference&&d.trackingReference.stabilization&&d.trackingReference.stabilization.verticalReference;
+    return !!(vr&&vr.method==='head-top-slow-height-v1'&&!(vr.top&&vr.top.method==='face-bounded-head-top-v1'));
+  }
   function speedMismatch(d){
     if(!d||d.type!=='external-face')return null;
+    if(referenceOutdated(d))return 'Trajeto feito pelo motor anterior, que deixava sobra acima da cabeça quando havia fundo escuro atrás dela. Ao aplicar, a análise é refeita com a mesma pessoa.';
     const ref=d.trackingReference,step=ref&&ref.sampling&&Number.isInteger(ref.sampling.step)?ref.sampling.step:1,wanted=SAMPLING[sampling].step;
     if(step===wanted)return null;
     const label=s=>(Object.values(SAMPLING).find(m=>m.step===s)||{label:'passo '+s}).label;
